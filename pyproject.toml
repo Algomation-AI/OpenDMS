@@ -7,7 +7,7 @@ name = "opendms"
 version = "0.1.0"
 description = "Open Document Management System with VeriDocs DID/VC integration"
 requires-python = ">=3.11"
-license = {text = "LicenseRef-OpenDMS-Source-Available"}
+license = {text = "AGPL-3.0-only"}
 dependencies = [
     "python-docx>=1.1",
     "fastapi>=0.115.0",

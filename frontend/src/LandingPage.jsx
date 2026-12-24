@@ -1,94 +1,78 @@
-// Landing page — bilingual (LV/EN). The text lives in landingCopy.js.
+// Landing page — bilingual (LV/EN). Page text: landingCopy.js. Text inside illustrations: landingVisualCopy.js.
 
 import { useEffect, useState } from "react";
+import "@fontsource-variable/manrope/wght.css";
+import "./landing.css";
 import BrandMark from "./BrandMark.jsx";
-import Icon from "./Icon.jsx";
 import COPY from "./landingCopy.js";
+import VISUAL from "./landingVisualCopy.js";
+import { Building, Emboss, I, OptionDrawing, ProcessDrawing } from "./landingArt.jsx";
 
 const GH = "https://github.com/Algomation-AI/OpenDMS";
 // Where the demo, contact and partner buttons lead. Can be a mailto: address.
 const CONTACT = GH + "/issues/new";
-const ACCENT = "#0d7c66";
-
+const MARK = "linear-gradient(145deg,#2a5fe6,#0f9c96)";
 const ext = { target: "_blank", rel: "noreferrer" };
 
-function Section({ id, title, intro, tint, children }) {
+const STEPS = [["text", "blue"], ["tag", "blue"], ["summary", "violet"], ["mask", "amber"], ["folder", "violet"], ["route", "teal"], ["reply", "teal"]];
+const LEVELS = ["inbox", "agent", "approve", "db", "plug"];
+const HUES = ["blue", "violet", "amber", "teal", "blue"];
+// Order of landingCopy features.groups; 5 and 6 are shown in the exchange section.
+const FEATURES = [[0, "process", "blue"], [1, "tag", "violet"], [2, "folder", "violet"], [3, "search", "blue"], [4, "cycle", "teal"], [7, "archive", "amber"], [8, "shield", "teal"]];
+const INTEGRATIONS = ["at", "archive", "registry", "cycle", "mail", "task", "db", "agent", "sign", "registry", "erp"];
+
+function Buttons({ items }) {
+  return <div className="btns">{items.map(([label, href], i) => <a key={label} href={href} {...ext} className={"b b" + (i + 1)}>{label}</a>)}</div>;
+}
+
+function Ticks({ items }) {
+  return <ul className="ticks">{items.map((x) => <li key={x}><I n="check" /><span>{x}</span></li>)}</ul>;
+}
+
+/* An incoming letter and the record filled from it: the same colour marks the source text and the field. */
+function Scene({ v }) {
+  const [ok, setOk] = useState(false);
+  const { letter: l, card: c } = v;
   return (
-    <section id={id} className={"scroll-mt-16 px-6 py-14 sm:py-16 " + (tint ? "bg-ink-50 border-y border-ink-100" : "")}>
-      <div className="mx-auto max-w-6xl">
-        <h2 className="text-2xl font-bold tracking-tight text-ink-900">{title}</h2>
-        {intro && <p className="mt-3 text-lg text-ink-600 max-w-3xl leading-relaxed">{intro}</p>}
-        <div className="mt-8">{children}</div>
+    <div className="stage">
+      <Emboss />
+      <div className="letter">
+        <div className="to">{l.to}</div>
+        <div className="kind"><mark className="c-blue s1">{l.kind}</mark></div>
+        <p>{l.body[0]}<mark className="c-violet s2">{l.body[1]}</mark>{l.body[2]}</p>
+        <div className="sig"><mark className="c-amber s3">{l.from}</mark><small>{l.date}</small></div>
       </div>
-    </section>
-  );
-}
-
-/* Name and description, side by side on wide screens and stacked on a phone. */
-function Rows({ rows }) {
-  return (
-    <dl className="border-t border-ink-200">
-      {rows.map(([h, b]) => (
-        <div key={h} className="grid gap-1 border-b border-ink-200 py-3.5 md:grid-cols-[18rem_1fr] md:gap-8">
-          <dt className="text-[15px] font-semibold text-ink-900">{h}</dt>
-          <dd className="text-[15px] text-ink-600 leading-relaxed">{b}</dd>
+      <div className="rec">
+        <header><b>{c.title}</b><span>{c.reg}</span></header>
+        <dl>{c.fields.map(([k, val], i) => (
+          <div key={k} className={"c-" + HUES[i === 4 ? 3 : i]}><i className={"s" + (i + 1)} /><dt>{k}</dt><dd className={"s" + (i + 1)}>{val}</dd></div>))}</dl>
+        <div className={"act" + (ok ? " ok" : "")} aria-live="polite">
+          <span>{ok ? c.done : c.state}</span>
+          {ok ? <button className="u" onClick={() => setOk(false)}>{c.reset}</button>
+              : <button className="b" onClick={() => setOk(true)}>{c.approve}</button>}
         </div>
-      ))}
-    </dl>
-  );
-}
-
-function List({ items }) {
-  return (
-    <ul className="space-y-2">
-      {items.map((x) => (
-        <li key={x} className="flex gap-2.5 text-[15px] text-ink-600 leading-relaxed">
-          <span className="mt-[9px] h-1.5 w-1.5 rounded-full shrink-0" style={{ background: ACCENT }} />
-          <span>{x}</span>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function Architecture({ levels, label }) {
-  return (
-    <div role="group" aria-label={label} className="mb-10">
-      {levels.map((l, i) => (
-        <div key={l.name}>
-          {i > 0 && <div aria-hidden="true" className="mx-auto h-4 w-px bg-ink-300" />}
-          <div className={"rounded-lg border p-4 " + (i === 1 ? "border-brand-600 bg-brand-50" : "border-ink-200 bg-ink-50")}>
-            <div className="text-[15px] font-semibold text-ink-900">{l.name}</div>
-            <ul className={"mt-3 grid grid-cols-2 gap-2 " + (l.items.length === 5 ? "lg:grid-cols-5" : "lg:grid-cols-4")}>
-              {l.items.map((x) => (
-                <li key={x} className="flex items-center justify-center rounded border border-ink-200 bg-white px-2 py-2 text-center text-sm text-ink-800">{x}</li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      ))}
+      </div>
+      <p className="cap">{c.note}</p>
     </div>
   );
 }
 
-function Table({ head, rows, minWidth }) {
+function Exchange({ x }) {
+  const org = (role, name, kind) => (
+    <div className="org"><span className="pill">{role}</span><Building kind={kind} className="bld" /><strong>{name}</strong>
+      <ul><li><I n="agent" />{x.agent}</li><li><I n="person" />{x.person}</li></ul></div>);
   return (
-    <div className="overflow-x-auto rounded-lg border border-ink-200 bg-white">
-      <table className="w-full text-left text-sm" style={{ minWidth }}>
-        <thead className="bg-ink-50">
-          <tr>{head.map((h, i) => <th key={i} scope="col" className="px-4 py-3 font-semibold text-ink-900">{h}</th>)}</tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => (
-            <tr key={r[0]} className="border-t border-ink-100 align-top">
-              {r.map((c, i) => i === 0
-                ? <th key={i} scope="row" className="px-4 py-3 font-medium text-ink-900">{c}</th>
-                : <td key={i} className="px-4 py-3 text-ink-600">{c}</td>)}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <>
+      <div className="xch">
+        {org(x.sender, x.a, "hall")}
+        <div className="arrow">{x.send}<i /></div>
+        <div className="pack"><span className="pill">{x.pack}</span>
+          <ul>{x.items.map((t, i) => <li key={t}><I n={["text", "tag", "cycle", "shield"][i]} />{t}</li>)}</ul></div>
+        <div className="arrow">{x.receive}<i /></div>
+        {org(x.recipient, x.b, "ministry")}
+      </div>
+      <div className="anchor"><div className="l"><span>{x.write}</span></div><div className="reg"><I n="registry" />{x.register}</div><div className="l r"><span>{x.check}</span></div></div>
+    </>
   );
 }
 
@@ -98,7 +82,7 @@ function initialLang() {
 
 export default function LandingPage({ onLoginClick }) {
   const [lang, setLang] = useState(initialLang);
-  const t = COPY[lang];
+  const t = COPY[lang], v = VISUAL[lang];
   const anchors = ["features", "architecture", "integrations", "editions"];
 
   useEffect(() => {
@@ -112,112 +96,114 @@ export default function LandingPage({ onLoginClick }) {
     window.history.replaceState(null, "", (l === "en" ? "?lang=en" : window.location.pathname) + window.location.hash);
   };
 
+  const hue = (s) => (s === v.status.available ? "teal" : s === v.status.tested ? "blue" : "amber");
+  const rank = { teal: 0, blue: 1, amber: 2 };
+  const integrations = t.integr.rows.map((r, i) => ({ r, icon: INTEGRATIONS[i], h: hue(r[2]) })).sort((a, b) => rank[a.h] - rank[b.h]);
+
   return (
-    <div className="min-h-screen bg-white text-ink-800">
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-ink-100">
-        <div className="mx-auto max-w-6xl px-6 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5">
-            <BrandMark size={34} color={ACCENT} className="rounded-md" />
-            <span className="text-lg font-semibold text-ink-900">OpenDMS</span>
+    <div className="lp">
+      <header className="top"><div className="w">
+        <div className="brand"><BrandMark size={36} color={MARK} className="!rounded-[11px]" />OpenDMS</div>
+        <nav>
+          {t.ui.nav.map((n, i) => <a key={n} href={"#" + anchors[i]}>{n}</a>)}
+          <div className="lang" role="group" aria-label={t.ui.langLabel}>
+            {["lv", "en"].map((l) => <button key={l} onClick={() => pick(l)} aria-pressed={lang === l}>{l.toUpperCase()}</button>)}
           </div>
-          <nav className="flex items-center gap-5 text-sm">
-            {t.ui.nav.map((n, i) => (
-              <a key={n} href={"#" + anchors[i]} className="hidden lg:inline text-ink-600 hover:text-ink-900 transition-colors">{n}</a>
-            ))}
-            <div className="flex rounded-md border border-ink-200 overflow-hidden" role="group" aria-label={t.ui.langLabel}>
-              {["lv", "en"].map((l) => (
-                <button key={l} onClick={() => pick(l)} aria-pressed={lang === l}
-                  className={"px-2.5 py-1.5 text-2xs font-semibold uppercase transition-colors cursor-pointer " +
-                    (lang === l ? "text-white" : "text-ink-600 hover:bg-ink-50")}
-                  style={lang === l ? { background: ACCENT } : undefined}>{l}</button>
-              ))}
-            </div>
-            <button onClick={onLoginClick} className="btn-quiet">{t.ui.login}</button>
-          </nav>
-        </div>
-      </header>
+          <button onClick={onLoginClick} className="b b2">{t.ui.login}</button>
+        </nav>
+      </div></header>
 
       <main>
-        <section className="px-6 pt-16 pb-14 sm:pt-20">
-          <div className="mx-auto max-w-6xl">
-            <h1 className="max-w-3xl text-3xl sm:text-[2.6rem] font-bold tracking-tight leading-[1.15] text-ink-900">{t.hero.title}</h1>
-            <p className="mt-5 max-w-3xl text-lg text-ink-600 leading-relaxed">{t.hero.body}</p>
-            <div className="mt-8 flex flex-wrap gap-3">
-              <a href={CONTACT} {...ext} className="btn-primary px-5 py-2.5">{t.hero.buttons[0]}</a>
-              <a href={GH} {...ext} className="btn-quiet px-5 py-2.5">{t.hero.buttons[1]} <Icon name="chevron" size={14} /></a>
-            </div>
-            <ul className="mt-6 flex flex-wrap gap-x-6 gap-y-1 text-sm text-ink-500">
-              {t.hero.facts.map((f) => <li key={f}>{f}</li>)}
-            </ul>
+        <section className="hero"><div className="w">
+          <div>
+            <h1>{t.hero.title}</h1>
+            <p className="lead">{t.hero.body}</p>
+            <Buttons items={[[t.hero.buttons[0], CONTACT], [t.hero.buttons[1], GH]]} />
+            <ul className="facts">{t.hero.facts.map((f) => <li key={f}><I n="check" />{f}</li>)}</ul>
           </div>
-        </section>
+          <Scene key={lang} v={v} />
+        </div></section>
 
-        <Section id="preprocessing" title={t.pre.title} intro={t.pre.body} tint><Rows rows={t.pre.rows} /></Section>
+        <section id="preprocessing" className="sec"><div className="w">
+          <h2>{t.pre.title}</h2><p className="intro">{t.pre.body}</p>
+          <ol className="pipe">{t.pre.rows.map(([h, b], i) => (
+            <li key={h} className={"c-" + STEPS[i][1]}><div className="node"><I n={STEPS[i][0]} /></div><h3>{h}</h3><p>{b}</p></li>))}</ol>
+        </div></section>
 
-        <Section id="architecture" title={t.arch.title} intro={t.arch.body}>
-          <Architecture levels={t.arch.levels} label={t.arch.title} />
-          <Rows rows={t.arch.rows} />
-        </Section>
+        <section id="architecture"><div className="w darkwrap"><div className="dark">
+          <h2>{t.arch.title}</h2><p className="intro">{t.arch.body}</p>
+          <div className="stack">{t.arch.levels.map((l, i) => (
+            <div key={l.name} className={"lev" + (i === 1 ? " hot" : "")}><h3><I n={LEVELS[i]} />{l.name}</h3>
+              <ul>{l.items.map((x) => <li key={x}>{x}</li>)}</ul></div>))}</div>
+          <div className="arows">{t.arch.rows.map(([h, b]) => <div key={h}><h3>{h}</h3><p>{b}</p></div>)}</div>
+        </div></div></section>
 
-        <Section id="features" title={t.features.title} intro={t.features.body} tint>
-          <div className="grid gap-x-12 gap-y-10 md:grid-cols-2">
-            {t.features.groups.map(([h, items]) => (
-              <div key={h}>
-                <h3 className="mb-3 text-lg font-semibold text-ink-900">{h}</h3>
-                <List items={items} />
-              </div>
-            ))}
-          </div>
-        </Section>
+        <section id="features" className="sec"><div className="w">
+          <h2>{t.features.title}</h2><p className="intro">{t.features.body}</p>
+          <div className="grid">{FEATURES.map(([n, icon, c]) => {
+            const [h, items] = t.features.groups[n];
+            const text = <div><div className="tile"><I n={icon} /></div><h3>{h}</h3><Ticks items={items} /></div>;
+            if (n === 0) return <div key={n} className={"f two c-" + c}>{text}<div className="pic"><ProcessDrawing labels={v.process} /></div></div>;
+            if (n === 3) return <div key={n} className={"f two c-" + c}>{text}<div className="pic" aria-hidden="true"><div>
+              <div className="q"><I n="search" />{v.search.q}</div>
+              <ul className="hits">{v.search.rows.map(([nr, name, due]) => <li key={nr}><b>{name}</b><span>{nr}, {due}</span></li>)}</ul></div></div></div>;
+            return <div key={n} className={"f c-" + c}>{text}</div>;
+          })}</div>
+        </div></section>
 
-        <Section id="integrations" title={t.integr.title} intro={t.integr.body}>
-          <Table head={t.integr.head} rows={t.integr.rows} minWidth="38rem" />
-        </Section>
+        <section id="exchange" className="sec mist"><div className="w">
+          <h2>{v.trust.title}</h2>
+          <Exchange x={v.trust} />
+          <div className="two-col">{[5, 6].map((n) => <div key={n}><h3>{t.features.groups[n][0]}</h3><Ticks items={t.features.groups[n][1]} /></div>)}</div>
+        </div></section>
 
-        <Section id="options" title={t.options.title} tint><Rows rows={t.options.rows} /></Section>
+        <section id="integrations" className="sec"><div className="w">
+          <h2>{t.integr.title}</h2><p className="intro">{t.integr.body}</p>
+          <ul className="ints">{integrations.map(({ r, icon, h }) => (
+            <li key={r[0]} className={"c-" + h}><div className="tile"><I n={icon} /></div><div><b>{r[0]}</b><p>{r[1]}</p></div><span className="st">{r[2]}</span></li>))}</ul>
+        </div></section>
 
-        <section className="px-6 py-14 sm:py-16">
-          <div className="mx-auto grid max-w-6xl gap-12 md:grid-cols-2">
-            {[t.oversight, t.open].map((s) => (
-              <div key={s.title}>
-                <h2 className="mb-5 text-2xl font-bold tracking-tight text-ink-900">{s.title}</h2>
-                <List items={s.list} />
-              </div>
-            ))}
-          </div>
-        </section>
+        <section id="options" className="sec mist"><div className="w">
+          <h2>{t.options.title}</h2>
+          <div className="opts">{t.options.rows.map(([h, b], i) => <div key={h}><div className="draw"><OptionDrawing i={i} /></div><h3>{h}</h3><p>{b}</p></div>)}</div>
+        </div></section>
 
-        <Section id="editions" title={t.editions.title} tint>
-          <Table head={t.editions.head} rows={t.editions.rows} minWidth="36rem" />
-          <div className="mt-6 flex flex-wrap gap-3">
-            <a href={GH} {...ext} className="btn-primary px-5 py-2.5">{t.editions.buttons[0]}</a>
-            <a href={CONTACT} {...ext} className="btn-quiet px-5 py-2.5">{t.editions.buttons[1]}</a>
-          </div>
-        </Section>
+        <section className="sec"><div className="w pair">
+          {[[t.oversight, "approve", "teal", "#e8f6f4"], [t.open, "open", "blue", "#edf2fe"]].map(([s, icon, c, bg]) => (
+            <div key={s.title} className={"c-" + c} style={{ background: bg }}><I n={icon} className="big" /><h2>{s.title}</h2><Ticks items={s.list} /></div>))}
+        </div></section>
 
-        <Section id="sectors" title={t.sectors.title}><Rows rows={t.sectors.rows} /></Section>
+        <section id="sectors" className="sec" style={{ paddingTop: 0 }}><div className="w">
+          <h2>{t.sectors.title}</h2>
+          <div className="secs">{t.sectors.rows.map(([h, b], i) => <div key={h}><Building kind={["hall", "ministry", "company"][i]} /><h3>{h}</h3><p>{b}</p></div>)}</div>
+        </div></section>
 
-        <Section id="support" title={t.support.title} intro={t.support.body[0]} tint>
-          <p className="-mt-4 max-w-3xl text-lg text-ink-600 leading-relaxed">{t.support.body[1]}</p>
-          <div className="mt-6 flex flex-wrap gap-3">
-            <a href={CONTACT} {...ext} className="btn-primary px-5 py-2.5">{t.support.buttons[0]}</a>
-            <a href={CONTACT} {...ext} className="btn-quiet px-5 py-2.5">{t.support.buttons[1]}</a>
-          </div>
-        </Section>
+        <section id="editions" className="sec mist"><div className="w">
+          <h2>{t.editions.title}</h2>
+          <div className="tbl"><table>
+            <thead><tr>{t.editions.head.map((h, i) => (h ? <th key={i} scope="col">{h}</th> : <td key={i} />))}</tr></thead>
+            <tbody>{t.editions.rows.map((r) => <tr key={r[0]}><th scope="row">{r[0]}</th><td>{r[1]}</td><td>{r[2]}</td></tr>)}</tbody>
+          </table></div>
+          <Buttons items={[[t.editions.buttons[0], GH], [t.editions.buttons[1], CONTACT]]} />
+        </div></section>
 
-        <Section id="faq" title={t.faq.title}><Rows rows={t.faq.rows} /></Section>
+        <section id="faq" className="sec"><div className="w faq">
+          <h2>{t.faq.title}</h2>
+          <div>{t.faq.rows.map(([q, a], i) => <details key={q} open={i === 0}><summary>{q}<I n="plus" /></summary><p>{a}</p></details>)}</div>
+        </div></section>
 
-        <Section id="demo" title={t.demo.title} intro={t.demo.body} tint>
-          <a href={CONTACT} {...ext} className="btn-primary px-5 py-2.5">{t.demo.button}</a>
-        </Section>
+        <section id="support"><div className="w darkwrap"><div className="dark close">
+          <div><h2>{t.support.title}</h2>{t.support.body.map((p) => <p key={p}>{p}</p>)}
+            <Buttons items={[[t.support.buttons[0], CONTACT], [t.support.buttons[1], CONTACT]]} /></div>
+          <div id="demo"><h2>{t.demo.title}</h2><p>{t.demo.body}</p><Buttons items={[[t.demo.button, CONTACT]]} /></div>
+        </div></div></section>
       </main>
 
-      <footer className="px-6 py-8">
-        <div className="mx-auto max-w-6xl flex flex-wrap items-center justify-between gap-4 text-sm text-ink-500">
-          <span>{t.footer.join(" · ")}</span>
-          <a href={GH} {...ext} className="hover:text-ink-900 transition-colors">{t.ui.source}</a>
-        </div>
-      </footer>
+      <footer className="end"><div className="w">
+        <div className="brand"><BrandMark size={30} color={MARK} className="!rounded-[9px]" />{t.footer[0]}</div>
+        <ul>{t.footer.slice(1).map((x) => <li key={x}>{x}</li>)}</ul>
+        <a href={GH} {...ext}>{t.ui.source}</a>
+      </div></footer>
     </div>
   );
 }
