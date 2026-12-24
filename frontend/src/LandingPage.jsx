@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import "@fontsource-variable/manrope/wght.css";
 import "./landing.css";
 import BrandMark from "./BrandMark.jsx";
+import CONFIG from "./landingConfig.js";
 import COPY from "./landingCopy.js";
 import VISUAL from "./landingVisualCopy.js";
 import { Building, Emboss, I, OptionDrawing, ProcessDrawing } from "./landingArt.jsx";
@@ -21,8 +22,13 @@ const HUES = ["blue", "violet", "amber", "teal", "blue"];
 const FEATURES = [[0, "process", "blue"], [1, "tag", "violet"], [2, "folder", "violet"], [3, "search", "blue"], [4, "cycle", "teal"], [7, "archive", "amber"], [8, "shield", "teal"]];
 const INTEGRATIONS = ["at", "archive", "registry", "cycle", "mail", "task", "db", "agent", "sign", "registry", "erp"];
 
+/* Items: [label, address or click handler]. Addresses on this site open in the same tab. */
 function Buttons({ items }) {
-  return <div className="btns">{items.map(([label, href], i) => <a key={label} href={href} {...ext} className={"b b" + (i + 1)}>{label}</a>)}</div>;
+  return <div className="btns">{items.map(([label, to], i) => {
+    const cls = "b b" + (i ? 2 : 1);
+    if (typeof to === "function") return <button key={label} onClick={to} className={cls}>{label}</button>;
+    return <a key={label} href={to} {...(to.startsWith("/") ? {} : ext)} className={cls}>{label}</a>;
+  })}</div>;
 }
 
 function Ticks({ items }) {
@@ -80,16 +86,19 @@ function initialLang() {
   return new URLSearchParams(window.location.search).get("lang") === "en" ? "en" : "lv";
 }
 
-export default function LandingPage({ onLoginClick }) {
+export default function LandingPage({ brand, onLoginClick }) {
   const [lang, setLang] = useState(initialLang);
   const t = COPY[lang], v = VISUAL[lang];
+  const own = CONFIG.useBranding ? brand : null;
+  const name = own?.brand_name || "OpenDMS";
+  const links = CONFIG.links.map((l) => [l[lang], l.href]);
   const anchors = ["features", "architecture", "integrations", "editions"];
 
   useEffect(() => {
     document.documentElement.lang = lang;
-    document.title = t.seo.title;
+    document.title = CONFIG.useBranding ? name : t.seo.title;
     document.querySelector('meta[name="description"]')?.setAttribute("content", t.seo.description);
-  }, [lang, t]);
+  }, [lang, t, name]);
 
   const pick = (l) => {
     setLang(l);
@@ -103,13 +112,16 @@ export default function LandingPage({ onLoginClick }) {
   return (
     <div className="lp">
       <header className="top"><div className="w">
-        <div className="brand"><BrandMark size={36} color={MARK} className="!rounded-[11px]" />OpenDMS</div>
+        <div className="brand">{own?.brand_logo_url
+          ? <img src={own.brand_logo_url} alt="" width="36" height="36" />
+          : <BrandMark size={36} color={MARK} className="!rounded-[11px]" />}<span>{name}</span></div>
         <nav>
           {t.ui.nav.map((n, i) => <a key={n} href={"#" + anchors[i]}>{n}</a>)}
           <div className="lang" role="group" aria-label={t.ui.langLabel}>
             {["lv", "en"].map((l) => <button key={l} onClick={() => pick(l)} aria-pressed={lang === l}>{l.toUpperCase()}</button>)}
           </div>
-          <button onClick={onLoginClick} className="b b2">{t.ui.login}</button>
+          {links[0] && <a href={links[0][1]} className="b b2 keep">{links[0][0]}</a>}
+          <button onClick={onLoginClick} className={CONFIG.offers ? "b b2" : "b b1"}>{t.ui.login}</button>
         </nav>
       </div></header>
 
@@ -118,7 +130,7 @@ export default function LandingPage({ onLoginClick }) {
           <div>
             <h1>{t.hero.title}</h1>
             <p className="lead">{t.hero.body}</p>
-            <Buttons items={[[t.hero.buttons[0], CONTACT], [t.hero.buttons[1], GH]]} />
+            <Buttons items={[CONFIG.offers ? [t.hero.buttons[0], CONTACT] : [t.ui.login, onLoginClick], ...links, [t.hero.buttons[1], GH]]} />
             <ul className="facts">{t.hero.facts.map((f) => <li key={f}><I n="check" />{f}</li>)}</ul>
           </div>
           <Scene key={lang} v={v} />
@@ -192,11 +204,11 @@ export default function LandingPage({ onLoginClick }) {
           <div>{t.faq.rows.map(([q, a], i) => <details key={q} open={i === 0}><summary>{q}<I n="plus" /></summary><p>{a}</p></details>)}</div>
         </div></section>
 
-        <section id="support"><div className="w darkwrap"><div className="dark close">
+        {CONFIG.offers && <section id="support"><div className="w darkwrap"><div className="dark close">
           <div><h2>{t.support.title}</h2>{t.support.body.map((p) => <p key={p}>{p}</p>)}
             <Buttons items={[[t.support.buttons[0], CONTACT], [t.support.buttons[1], CONTACT]]} /></div>
           <div id="demo"><h2>{t.demo.title}</h2><p>{t.demo.body}</p><Buttons items={[[t.demo.button, CONTACT]]} /></div>
-        </div></div></section>
+        </div></div></section>}
       </main>
 
       <footer className="end"><div className="w">
