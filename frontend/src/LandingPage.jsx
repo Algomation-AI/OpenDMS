@@ -189,7 +189,7 @@ const COPY = {
   },
 };
 
-const GH = "https://github.com/Veritrust-VC/OpenDMS";
+const GH = "https://github.com/Algomation-AI/OpenDMS";
 
 function Section({ id, children, className = "" }) {
   return <section id={id} className={"px-6 py-16 sm:py-20 " + className}>

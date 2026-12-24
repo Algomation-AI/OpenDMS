@@ -1,6 +1,6 @@
 # OpenDMS
 
-[![CI](https://github.com/ProcessAsCode/opendms/actions/workflows/ci.yml/badge.svg)](https://github.com/ProcessAsCode/opendms/actions/workflows/ci.yml)
+[![CI](https://github.com/Algomation-AI/OpenDMS/actions/workflows/ci.yml/badge.svg)](https://github.com/Algomation-AI/OpenDMS/actions/workflows/ci.yml)
 
 > **OpenDMS is an open-source, AI-native document management system that effectively automates the organization's document lifecycle through machine-readable, manageable processes and classifiers, so every automated or human-in-the-loop document transaction is safely guardrailed and cryptographically signed for provenance.**
 
@@ -49,7 +49,7 @@ The central node is **optional and additive** — start standalone, add the Regi
 ## Quick Start
 
 ```bash
-git clone https://github.com/Veritrust-VC/OpenDMS.git
+git clone https://github.com/Algomation-AI/OpenDMS.git
 cd OpenDMS
 cp .env.example .env
 docker compose up --build
