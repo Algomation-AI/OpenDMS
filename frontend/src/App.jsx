@@ -1,11 +1,33 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import UapfPage from "./UapfPage.jsx";
+import SaturaPage from "./SaturaPage.jsx";
+import ProcessTray, { openProcesses } from "./ProcessTray.jsx";
 import BpmnDiagram from "./components/BpmnDiagram.jsx";
 import LandingPage from "./LandingPage.jsx";
 import ConnectionsPage from "./ConnectionsPage.jsx";
 import AgentPage from "./AgentPage.jsx";
+import StoragePage from "./StoragePage.jsx";
 import BrandMark from "./BrandMark.jsx";
 import Icon from "./Icon.jsx";
+import ForwardingCard from "./ForwardingCard.jsx";
+import DebugTab from "./DebugTab.jsx";
+import StoryTab from "./StoryTab.jsx";
+import WhyCard from "./WhyCard.jsx";
+import ArchiveCard, { CasePicker, ClassifyCard } from "./ArchiveCard.jsx";
+import { CasesPage } from "./ArchivePage.jsx";
+import MarksCard from "./MarksCard.jsx";
+import ApriteTab from "./ApriteTab.jsx";
+import SatursTab from "./SatursTab.jsx";
+import AuditsTab from "./AuditsTab.jsx";
+import JuridiskaAnalizeTab from "./JuridiskaAnalizeTab.jsx";
+import AtbildesProjektsTab from "./AtbildesProjektsTab.jsx";
+import TestCampaignsPage from "./TestCampaignsPage.jsx";
+import ProcessMapPage from "./ProcessMapPage.jsx";
+import DocxView, { isDocx } from "./DocxView.jsx";
+import { val as stdVal } from "./StandardXmlView.jsx";
+import ActiveClassifiers from "./ClassifiersPage.jsx";
+import ArchivePage from "./ArchivePage.jsx";
+import { DeadlinePill, SummaryDeadlineChips, DocumentDeadlineCard, DeadlineDashboard, SchedulerPage, deadlineInfo } from "./Deadlines.jsx";
 
 const API = "/api";
 let authToken = localStorage.getItem("opendms_token") || "";
@@ -13,6 +35,10 @@ let authToken = localStorage.getItem("opendms_token") || "";
 // ── FIX: React-driven logout instead of window.location.reload() ──
 let _logoutHandler = null;
 let _isLoggingOut = false;
+// Document links use "2026-0053" instead of "2026/0053": the public Apache proxy rejects %2F in paths.
+const docSlug = (d) => d.doc_uid || String(d.registration_number || d.id).replace(/\//g, "-");
+const sameDocRef = (d, ref) => [String(d.id), String(d.registration_number), String(d.registration_number || "").replace(/\//g, "-"), String(d.doc_uid || "")].includes(ref);
+
 function setLogoutHandler(handler) { _logoutHandler = handler; }
 
 async function api(path, opts = {}) {
@@ -40,7 +66,10 @@ async function api(path, opts = {}) {
   return res;
 }
 
-function Badge({ s }) { const c = { draft:"bg-gray-100 text-gray-600", registered:"bg-sky-100 text-sky-700", sent:"bg-amber-100 text-amber-700", received:"bg-violet-100 text-violet-700", assigned:"bg-teal-100 text-teal-700", decided:"bg-green-100 text-green-700", archived:"bg-gray-200 text-gray-600" }; return <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${c[s]||"bg-gray-100"}`}>{s}</span>; }
+// Status names come from the organisation's ProcessGit vocabulary (GET /api/vardnicas);
+// these are the fallback until it has loaded.
+let STATUS_LV = { draft:"Projekts", registered:"Reģistrēts", received:"Saņemts", assigned:"Nodots izpildei", decided:"Izlemts", sent:"Nosūtīts", archived:"Arhivēts" };
+function Badge({ s }) { const c = { draft:"bg-gray-100 text-gray-600", registered:"bg-sky-100 text-sky-700", sent:"bg-amber-100 text-amber-700", received:"bg-violet-100 text-violet-700", assigned:"bg-teal-100 text-teal-700", decided:"bg-green-100 text-green-700", archived:"bg-gray-200 text-gray-600" }; return <span title={s} className={`text-xs px-2 py-0.5 rounded-full font-medium ${c[s]||"bg-gray-100"}`}>{STATUS_LV[s] || s}</span>; }
 const EI = { DocumentCreated:"\u{1F4C4}", DocumentSent:"\u{1F4E4}", DocumentReceived:"\u{1F4E5}", DocumentAssigned:"\u{1F464}", DocumentDecided:"\u{2705}", DocumentArchived:"\u{1F5C4}\uFE0F" };
 
 // ── Document lifecycle log: compact per-event detail rendering ──
@@ -111,6 +140,11 @@ const BOOL_DISPLAY = (v) => v === true || v === "true" ? "Yes" : v === false || 
 
 export default function App() {
   const [user, setUser] = useState(null);
+  const [, setVocabTick] = useState(0);
+  useEffect(() => {
+    if (!user) return;
+    api("/vardnicas").then((v) => { if (v?.statusi) { STATUS_LV = { ...STATUS_LV, ...v.statusi }; setVocabTick((t) => t + 1); } }).catch(() => {});
+  }, [user]);
   const [route, setRoute] = useState(() => window.location.pathname.split("/").filter(Boolean));
   const navigate = useCallback((path, opts = {}) => {
     let p = (path.startsWith("/") ? path : "/" + path).replace(/\/+$/, "") || "/";
@@ -118,6 +152,7 @@ export default function App() {
       window.history[opts.replace ? "replaceState" : "pushState"]({}, "", p);
     }
     setRoute(p.split("/").filter(Boolean));
+    window.dispatchEvent(new Event("opendms:nav"));
   }, []);
   const page = route[0] || "dashboard";
   const setPage = (id) => navigate("/" + id);
@@ -125,7 +160,12 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const [auditFilters, setAuditFilters] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const notify = (m, t="success") => { setToast({m,t}); setTimeout(()=>setToast(null),4000); };
+  // Accepts notify("text", "error") and notify({ t: "error", m: "text" }) — the
+  // UAPF pages use the object form; rendering that object blanked the page.
+  const notify = (m, t="success") => {
+    if (m && typeof m === "object") { t = m.t === "ok" ? "success" : (m.t || t); m = m.m; }
+    setToast({ m: String(m ?? ""), t }); setTimeout(()=>setToast(null),4000);
+  };
 
   useEffect(() => {
     const onPop = () => setRoute(window.location.pathname.split("/").filter(Boolean));
@@ -138,12 +178,32 @@ export default function App() {
     return () => setLogoutHandler(null);
   }, []);
 
-  useEffect(() => { api("/settings/branding").then(setBrand).catch(()=>{}); }, []);
+  useEffect(() => { api("/settings/branding").then((b) => { if (b?.analysis_label) window.OPENDMS_ANALYSIS_LABEL = b.analysis_label; setBrand(b); }).catch(()=>{}); }, []);
   useEffect(() => { if (authToken) { api("/users/me/profile").then(setUser).catch(()=>{ authToken=""; localStorage.removeItem("opendms_token"); }); } }, []);
-  useEffect(() => { if (user && route.length === 0) navigate("/dashboard", { replace: true }); }, [user]);
+  // A link opened while signed out (e.g. from the user guide) is remembered
+  // and reopened after sign-in, including the document tab (#atbilde etc.).
+  const goAfterLogin = () => {
+    let next = null;
+    try { next = sessionStorage.getItem("opendms_next"); sessionStorage.removeItem("opendms_next"); } catch (e) { /* ignore */ }
+    if (next && next.startsWith("/") && !next.startsWith("//")) {
+      window.history.replaceState({}, "", next);
+      setRoute(next.split("#")[0].split("?")[0].split("/").filter(Boolean));
+      window.dispatchEvent(new Event("opendms:nav"));
+      return;
+    }
+    navigate("/dashboard", { replace: true });
+  };
+  useEffect(() => {
+    if (!user) return;
+    if (route.length === 0 || route[0] === "login") goAfterLogin();
+    else { try { sessionStorage.removeItem("opendms_next"); } catch (e) { /* ignore */ } }
+  }, [user]);
 
   if (!user) {
-    const _onLogin = (u,t)=>{ authToken=t; localStorage.setItem("opendms_token",t); _isLoggingOut = false; setUser(u); navigate("/dashboard", { replace: true }); };
+    if (route.length > 0 && route[0] !== "login") {
+      try { sessionStorage.setItem("opendms_next", window.location.pathname + window.location.search + window.location.hash); } catch (e) { /* ignore */ }
+    }
+    const _onLogin = (u,t)=>{ authToken=t; localStorage.setItem("opendms_token",t); _isLoggingOut = false; setUser(u); };
     if (route[0] === "login") return <LoginPage onLogin={_onLogin} brand={brand} />;
     return <LandingPage brand={brand} onLoginClick={()=>navigate("/login")} />;
   }
@@ -158,26 +218,38 @@ export default function App() {
   // hierarchy: what the agent does, what it runs on, what it keeps, who
   // administers it.
   const navGroups = [
+    // Ikdienas darbs: ko lietvedis atver visbiežāk
     { title: null, items: [
-      { id:"agent",         label:"Aģents",           icon:"agent", roles:["superadmin","admin"] },
       { id:"dashboard",     label:"Pārskats",         icon:"dashboard" },
       { id:"documents",     label:"Dokumenti",        icon:"document" },
-      { id:"intelligence",  label:"Analīze",          icon:"insight" },
+      { id:"cases",         label:"Lietas",           icon:"folder" },
+      { id:"lietvedibas-agents", label:"Lietvedības aģents", icon:"agent", href: AGENT_URL },
+      { id:"agent",         label:"Aģents",           icon:"agent", roles:["superadmin","admin"] },
     ]},
-    { title: "Procesi", items: [
-      { id:"uapf",          label:"UAPF procesi",     icon:"process", roles:["superadmin","admin"] },
-      { id:"connections",   label:"Savienojumi",      icon:"plug", roles:["superadmin","admin"] },
-      { id:"ai-instructions", label:"MI uzvednes",    icon:"prompt", roles:["superadmin","admin"] },
-    ]},
-    { title: "Reģistrs", items: [
-      { id:"registers",     label:"Reģistri",         icon:"folder", roles:["superadmin","admin"] },
+    // Kur un cik ilgi dokumenti glabājas
+    { title: "Lietvedība", items: [
       { id:"classifications", label:"Klasifikatori",  icon:"tag", roles:["superadmin","admin"] },
       { id:"archive",       label:"Arhīvs",           icon:"archive", roles:["superadmin","admin"] },
+      { id:"storage",       label:"Glabātuve",        icon:"folder" },
+    ]},
+    // Kā dokumenti tiek apstrādāti: procesi, noteikumi, MI
+    { title: "Procesi un MI", items: [
+      { id:"saturs",        label:"Klasifikācija un virzīšana", icon:"tag", roles:["superadmin","admin","satura_admin"] },
+      { id:"procesa-karte", label:"Procesa karte",    icon:"process" },
+      { id:"uapf",          label:"UAPF procesi",     icon:"process", roles:["superadmin","admin"] },
+      { id:"planotaji",     label:"Plānotie uzdevumi", icon:"process", roles:["superadmin","admin"] },
+      { id:"ai-instructions", label:"MI uzvednes",    icon:"prompt", roles:["superadmin","admin"] },
+      { id:"intelligence",  label:"Analīze",          icon:"insight" },
+    ]},
+    // Pārbaude un izsekojamība
+    { title: "Kontrole", items: [
+      { id:"testi",         label:"Testu sērijas",   icon:"process" },
       { id:"audit",         label:"Audita pieraksti", icon:"audit", roles:["superadmin","admin"] },
     ]},
     { title: "Pārvaldība", items: [
       { id:"organizations", label:"Organizācijas",    icon:"building", roles:["superadmin","admin"] },
       { id:"users",         label:"Lietotāji",        icon:"users", roles:["superadmin","admin"] },
+      { id:"connections",   label:"Savienojumi",      icon:"plug", roles:["superadmin","admin"] },
       { id:"settings",      label:"Iestatījumi",      icon:"settings", roles:["superadmin"] },
       { id:"account",       label:"Mans konts",       icon:"user" },
     ]},
@@ -210,6 +282,14 @@ export default function App() {
               <div className="space-y-0.5">
                 {g.items.map(n => {
                   const active = page === n.id;
+                  if (n.href) return (   // opens the records agent (another app behind the same sign-in)
+                    <a key={n.id} href={n.href} title={sidebarOpen ? undefined : n.label}
+                      className={`w-full flex items-center gap-2.5 min-h-[36px] rounded-md text-sm transition-colors cursor-pointer
+                        ${sidebarOpen ? "px-2.5" : "px-0 justify-center"} text-ink-600 hover:bg-ink-50 hover:text-ink-900`}>
+                      <Icon name={n.icon} size={18} className="text-ink-400" />
+                      {sidebarOpen && <span className="truncate">{n.label}</span>}
+                    </a>
+                  );
                   return (
                     <button key={n.id} onClick={()=>{ setPage(n.id); if(n.id!=="audit") setAuditFilters(null); }}
                       title={sidebarOpen ? undefined : n.label}
@@ -249,19 +329,27 @@ export default function App() {
         </div>
       </aside>
       <main className={`flex-1 ${sidebarOpen ? "ml-60" : "ml-16"} transition-[margin] duration-200`}>
-        <div className="mx-auto max-w-[1400px] px-6 py-6">
+        <div className={`mx-auto ${page === "documents" ? "max-w-none" : "max-w-[1400px]"} px-6 py-6`}>
         {toast && <div className={`fixed top-3 right-3 z-50 px-4 py-2 rounded-lg shadow text-sm ${toast.t==="error"?"bg-red-50 text-red-700 border border-red-200":"bg-emerald-50 text-emerald-700 border border-emerald-200"}`}>{toast.m}</div>}
         {page==="dashboard" && <DashboardPage notify={notify} user={user} />}
         {page==="documents" && <DocumentsPage notify={notify} user={user} route={route} navigate={navigate} />}
         {page==="intelligence" && <IntelligencePage notify={notify} />}
+        {page==="procesa-karte" && <ProcessMapPage api={api} navigate={navigate} />}
+        {page==="testi" && <TestCampaignsPage api={api} notify={notify} user={user} route={route} navigate={navigate} />}
         {page==="users" && <UsersPage notify={notify} user={user} route={route} navigate={navigate} />}
         {page==="organizations" && <OrgsPage notify={notify} onViewLogs={(filters)=>{ setAuditFilters(filters); setPage("audit"); }} />}
         {page==="registers" && <StructurePage type="registers" notify={notify} />}
-        {page==="classifications" && <StructurePage type="classifications" notify={notify} />}
-        {page==="archive" && <ArchivePage notify={notify} />}
+        {page==="classifications" && <><ActiveClassifiers notify={notify} />
+          <StructurePage type="classifications" notify={notify} /></>}
+        {page==="archive" && <ArchivePage api={api} notify={notify} />}
+        {page==="cases" && <CasesPage api={api} notify={notify} onOpenDoc={(d)=>navigate("/documents/"+docSlug(d))} />}
+        {page==="storage" && <StoragePage notify={notify} route={route} navigate={navigate} />}
         {page==="ai-instructions" && <AIInstructionsPage notify={notify} />}
+        {page==="saturs" && <SaturaPage notify={notify} />}
+        <ProcessTray onOpenDocument={(r)=>navigate("/documents/"+docSlug({ id: r.document_id, registration_number: r.registration_number, doc_uid: r.doc_uid, title: r.title }))} />
         {page==="uapf" && <UapfPage notify={notify} user={user} route={route} navigate={navigate} />}
         {page==="connections" && <ConnectionsPage notify={notify} />}
+        {page==="planotaji" && <SchedulerPage api={api} notify={notify} user={user} />}
         {page==="agent" && <AgentPage notify={notify} />}
         {page==="audit" && <AuditLogsPage notify={notify} initialFilters={auditFilters} />}
         {page==="settings" && <SettingsPage notify={notify} brand={brand} setBrand={setBrand} />}
@@ -329,6 +417,7 @@ function DashboardPage({ notify, user }) {
         <span>Last trace ID: <code>{health.sdk_setup?.last_trace_id || health.sdk_setup?.trace_id || "n/a"}</code></span>
       </div>
     </div>}
+    <DeadlineDashboard api={api} />
     {stats && <div className="grid grid-cols-4 gap-3 mb-6">
       {[["Documents",stats.documents,"text-blue-600"],["Users",stats.users,"text-emerald-600"],["Organizations",stats.organizations,"text-violet-600"],["Events",stats.events,"text-amber-600"]].map(([l,v,c])=>(
         <div key={l} className="bg-white rounded-lg border p-4"><div className="text-xs text-gray-400">{l}</div><div className={`text-2xl font-bold ${c}`}>{v}</div></div>
@@ -337,57 +426,549 @@ function DashboardPage({ notify, user }) {
   </div>);
 }
 
+// Dokumentu kopa no mapes — trešais ievades ceļš blakus e-pastam un formai.
+//
+// Mapi neaptaujā pēc grafika. Sarakstu redz cilvēks un ievada ar vienu lēmumu,
+// jo mape parasti ir kāda cita darba izvads, un klusa automātiska ievade
+// nozīmētu, ka lietvedībā parādās dokumenti, par kuriem neviens nav lēmis.
+//
+// Jau ievadītās datnes paliek sarakstā ar reģistrācijas numuru. Tās var atzīmēt, lai
+// palaistu virzības procesu vēlreiz (bez jaunas reģistrācijas). Atpazīst pēc satura, ne nosaukuma.
+function BatchPanel({ onDone, notify }) {
+  const [sources, setSources] = useState([]);
+  const [cid, setCid] = useState("");
+  const [listing, setListing] = useState(null);
+  const [picked, setPicked] = useState(() => new Set());
+  const [again, setAgain] = useState(() => new Set());   // already registered: run routing again
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null);
+
+  useEffect(() => {
+    api("/ievade/partijas/avoti")
+      .then(d => {
+        const av = d.avoti || [];
+        setSources(av);
+        if (av.length === 1) setCid(String(av[0].connection_id));
+      })
+      .catch(e => notify(e.message, "error"));
+  }, []);
+
+  const reload = async (id) => {
+    const d = await api(`/ievade/partijas/${id}`);
+    setListing(d);
+    return d;
+  };
+
+  useEffect(() => {
+    if (!cid) { setListing(null); setPicked(new Set()); return; }
+    setResult(null);
+    reload(cid)
+      .then(d => setPicked(new Set((d.datnes || []).filter(f => !f.jau_ievadits && !f.too_large).map(f => f.relative_path))))
+      .catch(e => { setListing(null); notify(e.message, "error"); });
+  }, [cid]);
+
+  const toggle = (rp) => setPicked(p => { const n = new Set(p); if (n.has(rp)) n.delete(rp); else n.add(rp); return n; });
+  const toggleAgain = (nr) => setAgain(p => { const n = new Set(p); if (n.has(nr)) n.delete(nr); else n.add(nr); return n; });
+  const runAgain = async () => {
+    setBusy(true);
+    try {
+      const r = await api(`/ievade/partijas/${cid}/atkartot`, { method: "POST", body: JSON.stringify({ dokumenti: Array.from(again) }) });
+      notify(`Virzības process palaists vēlreiz ${r.palaisti} dokumentiem — gaitu skatiet logā «Procesu gaita».`);
+      openProcesses();
+      setAgain(new Set());
+    } catch (e) { notify(e.message, "error"); }
+    setBusy(false);
+  };
+  const selectable = (listing?.datnes || []).filter(f => !f.jau_ievadits && !f.too_large);
+  const pickedOld = (listing?.datnes || []).filter(f => f.jau_ievadits && picked.has(f.relative_path)).length;
+  const allPicked = selectable.length > 0 && selectable.every(f => picked.has(f.relative_path));
+
+  const run = async () => {
+    setBusy(true); setResult(null);
+    try {
+      const r = await api(`/ievade/partijas/${cid}/ievadit`, {
+        method: "POST",
+        body: JSON.stringify({ datnes: Array.from(picked), kaJaunus: true }),
+      });
+      setResult(r);
+      notify(`Ievadīti ${r.ievaditi} no ${r.izveleti} — gaita logā «Procesu gaita»`, r.neizdevas ? "error" : undefined);
+      openProcesses();
+      if (!r.neizdevas) { onDone(); return; }
+      const d = await reload(cid);
+      setPicked(new Set((d.datnes || []).filter(f => !f.jau_ievadits && !f.too_large).map(f => f.relative_path)));
+    } catch (e) {
+      notify(e.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const kb = (n) => `${Math.round((n || 0) / 1024)} KB`;
+
+  return (<div className="bg-white rounded-lg border p-5 mb-4">
+    <div className="flex items-center justify-between mb-3">
+      <div>
+        <h3 className="font-semibold">Dokumentu kopa</h3>
+        <p className="text-xs text-gray-500 mt-0.5">Katru datni no mapes reģistrē un virza tāpat kā e-pastā saņemtu.</p>
+      </div>
+      <button onClick={onDone} className="text-sm text-gray-500 hover:text-gray-800">Aizvērt</button>
+    </div>
+
+    <label className="block text-sm font-medium mb-1">Glabātuve</label>
+    <select value={cid} onChange={e=>setCid(e.target.value)} className="text-sm px-2 py-1.5 border rounded-md w-full mb-3">
+      <option value="">— izvēlieties mapi —</option>
+      {sources.map(s => (
+        <option key={s.connection_id} value={s.connection_id} disabled={!s.ieslegts}>
+          {s.nosaukums} — {s.cels}{s.ieslegts ? "" : " (izslēgts)"}
+        </option>
+      ))}
+    </select>
+    {sources.length === 0 && <p className="text-xs text-gray-500 mb-3">Nav konfigurētas mapes. Pievienojiet tās sadaļā Savienojumi, konektors „Failu mape”.</p>}
+
+    {listing && <>
+      <div className="flex items-center gap-4 text-sm mb-2">
+        <span><strong>{listing.kopa}</strong> datnes</span>
+        <span className="text-emerald-700"><strong>{listing.jauni}</strong> jaunas</span>
+        {listing.jau_ievaditi > 0 && <span className="text-gray-500"><strong>{listing.jau_ievaditi}</strong> jau ievadītas</span>}
+        {listing.par_lieli > 0 && <span className="text-amber-700"><strong>{listing.par_lieli}</strong> par lielas</span>}
+        <button onClick={()=>setPicked(allPicked ? new Set() : new Set(selectable.map(f=>f.relative_path)))}
+                className="ml-auto text-xs text-emerald-700 hover:underline">
+          {allPicked ? "Noņemt atzīmes" : "Atzīmēt visas jaunās"}
+        </button>
+      </div>
+
+      <div className="border rounded-md max-h-80 overflow-auto mb-3">
+        <table className="w-full text-sm">
+          <tbody>
+            {(listing.datnes || []).map(f => (
+              <tr key={f.relative_path} className="border-b last:border-0">
+                <td className="px-2 py-1 w-8">
+                  <input type="checkbox" disabled={f.too_large || busy}
+                         title={f.jau_ievadits ? "Ievadīt vēlreiz kā jaunu iesniegumu" : undefined}
+                         checked={picked.has(f.relative_path)} onChange={()=>toggle(f.relative_path)} />
+                </td>
+                <td className="px-2 py-1">{f.name}</td>
+                <td className="px-2 py-1 text-right text-gray-500 whitespace-nowrap">{kb(f.size)}</td>
+                <td className="px-2 py-1 text-xs whitespace-nowrap">
+                  {f.jau_ievadits
+                    ? <span className="text-gray-500">iepriekš ievadīts{f.registracijas_nr ? ` · ${f.registracijas_nr}` : ""}{f.ievadits_reizes > 1 ? ` (${f.ievadits_reizes}×)` : ""}</span>
+                    : f.too_large
+                      ? <span className="text-amber-700">par lielu</span>
+                      : <span className="text-emerald-700">jauns</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="flex items-center gap-3">
+        <button onClick={run} disabled={busy || picked.size === 0}
+                className="text-sm px-4 py-2 bg-emerald-600 text-white rounded-md disabled:opacity-40">
+          {busy ? "Ievada…" : `Ievadīt ${picked.size} datnes kā jaunus iesniegumus`}
+        </button>
+        <span className="text-xs text-gray-500">Katra datne saņem jaunu reģistrācijas numuru un iziet pilnu ciklu — arī iepriekš ievadītās{pickedOld ? ` (${pickedOld})` : ""}.</span>
+      </div>
+    </>}
+
+    {result && <div className="mt-4 border-t pt-3">
+      <div className="text-sm mb-2">
+        Ievadīti <strong>{result.ievaditi}</strong> no {result.izveleti}
+        {result.neizdevas > 0 && <span className="text-red-600"> · neizdevās {result.neizdevas}</span>}
+      </div>
+      <div className="max-h-56 overflow-auto text-xs">
+        {(result.rezultati || []).map((r, i) => (
+          <div key={i} className={r.ok ? "text-gray-600" : "text-red-600"}>
+            {r.ok ? "✓" : "✗"} {r.datne}{r.registracijas_nr ? ` → ${r.registracijas_nr}` : ""}{r.iemesls ? ` — ${r.iemesls}` : ""}
+          </div>
+        ))}
+      </div>
+    </div>}
+  </div>);
+}
+
 function DocumentsPage({ notify, user, route, navigate }) {
   const docRef = route && route[1] ? decodeURIComponent(route[1]) : null;
   const [docs, setDocs] = useState([]); const [total, setTotal] = useState(0); const [sel, setSel] = useState(null);
   const [statusF, setStatusF] = useState(""); const [search, setSearch] = useState(""); const [showCreate, setShowCreate] = useState(false);
+  const [testaF, setTestaF] = useState("visi");   // "visi" · "" darba dokumenti · "tikai" testa dokumenti
+  const [showBatch, setShowBatch] = useState(false);
+  const [docsLoading, setDocsLoading] = useState(true);   // until the first answer: a loader, not «Nav dokumentu»
+  useEffect(() => {   // menu "Dokumenti" or any link: back to the list, forms closed
+    const close = () => { setShowBatch(false); setShowCreate(false); };
+    window.addEventListener("opendms:nav", close);
+    return () => window.removeEventListener("opendms:nav", close);
+  }, []);
   const [sdkStatus, setSdkStatus] = useState(null);
-  const load = useCallback(async () => { try { const p = new URLSearchParams({page:"1",page_size:"100"}); if(statusF) p.set("status",statusF); if(search) p.set("search",search); const d = await api(`/documents?${p}`); setDocs(d.items); setTotal(d.total); } catch(e){notify(e.message,"error");} }, [statusF,search]);
+  const load = useCallback(async () => { try { const p = new URLSearchParams({page:"1",page_size:"200"}); if(statusF) p.set("status",statusF); if(search) p.set("search",search); if(testaF) p.set("testa",testaF); const d = await api(`/documents?${p}`); setDocs(d.items); setTotal(d.total); } catch(e){notify(e.message,"error");} finally { setDocsLoading(false); } }, [statusF,search,testaF]);
   useEffect(()=>{load();},[load]);
+  const anyBusy = docs.some(docBusy);
+  useEffect(() => {
+    if (!anyBusy) return;
+    const t = setInterval(() => load(), 4000);
+    return () => clearInterval(t);
+  }, [anyBusy, load]);
   useEffect(()=>{ api("/sdk/setup-status").then(setSdkStatus).catch(()=>{}); },[]);
   const loadDetail = async(id) => { try { setSel(await api(`/documents/${id}`)); } catch(e){notify(e.message,"error");} };
   useEffect(() => {
     if (!docRef) { setSel(null); return; }
-    if (sel && (String(sel.registration_number) === docRef || String(sel.id) === docRef)) return;
-    const m = docs.find(d => String(d.registration_number) === docRef || String(d.id) === docRef);
+    if (sel && sameDocRef(sel, docRef)) return;
+    const m = docs.find(d => sameDocRef(d, docRef));
     if (m) loadDetail(m.id);
     else if (/^\d+$/.test(docRef)) loadDetail(docRef);
+    else if (/^\d{4}-\d+$/.test(docRef) || docRef.startsWith("LV-DOK:")) {
+      const q = docRef.startsWith("LV-DOK:") ? docRef : docRef.replace("-", "/");
+      api(`/documents?${new URLSearchParams({ page: "1", page_size: "20", search: q })}`)
+        .then(r => { const f = (r.items || []).find(d => sameDocRef(d, docRef)); if (f) loadDetail(f.id); })
+        .catch(() => {});
+    }
   }, [docRef, docs]);
+
+  const openDoc = (d, e) => {
+    const url = "/documents/" + docSlug(d);
+    if (e && (e.ctrlKey || e.metaKey || e.button === 1)) window.open(url, "_blank");
+    else navigate(url);
+  };
+
+  if (docRef) return (<div>
+    <div className="mb-3"><button onClick={() => navigate("/documents")} className="text-sm text-emerald-700 hover:underline">← Visi dokumenti</button></div>
+    {sel && sameDocRef(sel, docRef) && sel.metadata?.ievade?.testaKopa && (() => { const tk = sel.metadata.ievade.testaKopa; return (
+      <div className="mb-3 px-3 py-2 rounded-md bg-amber-50 border border-amber-200 text-sm text-amber-900">
+        Testa dokuments — ievadīts testu sērijā{tk.skrejiens ? <> (<button onClick={() => navigate(`/testi/izpilde/${tk.skrejiens}`)} className="underline">izpilde #{tk.skrejiens}</button>)</> : null}; darba sarakstos un termiņu uzraudzībā nerādās.
+      </div>); })()}
+    {sel && sameDocRef(sel, docRef) && <DocumentSummaryBar doc={sel} />}
+    <div className="bg-white rounded-lg border">
+      {sel && sameDocRef(sel, docRef) ? <DocumentDetail doc={sel} user={user} onAction={()=>{loadDetail(sel.id);load();}} notify={notify} />
+        : <div className="p-8 text-center text-gray-400 text-sm">Ielādē dokumentu {docRef}…</div>}
+    </div>
+  </div>);
 
   return (<div>
     <div className="flex items-center justify-between mb-4">
       <h2 className="text-xl font-bold">Documents <span className="text-sm font-normal text-gray-400">({total})</span></h2>
       <div className="flex gap-2">
-        <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search..." className="text-sm px-3 py-1.5 border rounded-md w-40" />
-        <select value={statusF} onChange={e=>setStatusF(e.target.value)} className="text-sm px-2 py-1.5 border rounded-md">
-          {["","draft","registered","sent","received","assigned","decided","archived"].map(s=><option key={s} value={s}>{s||"All"}</option>)}
+        <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Meklēt nosaukumā vai numurā…" className="text-sm px-3 py-1.5 border rounded-md w-64" />
+        <select value={testaF} onChange={e=>setTestaF(e.target.value)} className="text-sm px-2 py-1.5 border rounded-md" title="Testu sēriju dokumenti pēc noklusējuma nerādās">
+          <option value="visi">Visi dokumenti</option><option value="">Darba dokumenti</option><option value="tikai">Testa dokumenti</option>
         </select>
-        <button onClick={()=>setShowCreate(!showCreate)} className="text-sm px-3 py-1.5 bg-emerald-600 text-white rounded-md">+ New</button>
+        <select value={statusF} onChange={e=>setStatusF(e.target.value)} className="text-sm px-2 py-1.5 border rounded-md">
+          {["","draft","registered","sent","received","assigned","decided","archived"].map(s=><option key={s} value={s}>{s ? (STATUS_LV[s] || s) : "Visi statusi"}</option>)}
+        </select>
+        <button onClick={()=>{setShowBatch(!showBatch); setShowCreate(false);}} className="text-sm px-3 py-1.5 border border-emerald-600 text-emerald-700 rounded-md">+ Dokumentu kopa</button>
+        <button onClick={()=>{setShowCreate(!showCreate); setShowBatch(false);}} className="text-sm px-3 py-1.5 bg-emerald-600 text-white rounded-md">+ New</button>
       </div>
     </div>
     {showCreate && <CreateDocForm onDone={()=>{setShowCreate(false);load();}} notify={notify} />}
-    {!showCreate && <>
+    {showBatch && <BatchPanel onDone={()=>{setShowBatch(false);load();}} notify={notify} />}
+    {!showCreate && !showBatch && <>
     <div className="text-xs text-gray-500 mb-3">
       Workspace: <strong>{sdkStatus?.default_organization?.name || "No default organization selected"}</strong>
     </div>
-    <div className="grid grid-cols-5 gap-4">
-      <div className="col-span-2 bg-white rounded-lg border">
-        <div className="divide-y max-h-[550px] overflow-y-auto">
-          {docs.map(d=>(
-            <div key={d.id} onClick={()=>navigate("/documents/"+encodeURIComponent(d.registration_number||d.id))} className={`px-4 py-3 cursor-pointer hover:bg-gray-50 ${sel?.id===d.id?"bg-emerald-50":""}`}>
-              <div className="flex items-center justify-between"><span className={`text-sm font-medium truncate max-w-[200px] ${!d.title ? "text-gray-400 italic" : ""}`}>{d.title || "Untitled Document"}</span><Badge s={d.status}/></div>
-              <div className="text-xs text-gray-400 mt-0.5">{d.registration_number} {d.org_name && `\u00b7 ${d.org_name}`}</div>
-            </div>
-          ))}
-          {!docs.length && <div className="p-6 text-center text-gray-400 text-sm">No documents</div>}
-        </div>
-      </div>
-      <div className="col-span-3 bg-white rounded-lg border">
-        {sel ? <DocumentDetail doc={sel} onAction={()=>{loadDetail(sel.id);load();}} notify={notify} /> : <div className="p-8 text-center text-gray-400 text-sm">Select a document</div>}
-      </div>
-    </div>
+    <DocumentTable docs={docs} sel={null} onOpen={openDoc} docsLoading={docsLoading} />
     </>}
   </div>);
+}
+
+// Document browser: one row per document with what the processes found out about it.
+const fmtDT = (v) => v ? new Date(v).toLocaleString("lv-LV", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
+const REVIEW_PILL = {
+  gaida: ["Gaida lēmumu", "bg-amber-100 text-amber-800"], apstiprinats: ["Apstiprināts", "bg-green-100 text-green-800"],
+  labots: ["Labots", "bg-sky-100 text-sky-800"], noraidits: ["Manuāla virzība", "bg-gray-200 text-gray-700"],
+  parsutits: ["Pārsūtīts", "bg-violet-100 text-violet-800"],
+};
+const MIME_LV = { "application/pdf": "PDF", "text/plain": "Teksts", "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "DOCX" };
+
+// A document is "being processed" while the background processes started by the
+// upload (identifier, register, redaction, classification, description) have not
+// reached a decision yet. Bounded in time so a stuck process never spins forever.
+function docBusy(d) {
+  if (!d || !d.created_at) return false;
+  const age = Date.now() - new Date(d.created_at).getTime();
+  const reviewed = !!(d.metadata && d.metadata.uapf_review && d.metadata.uapf_review.status);
+  if (age < 2 * 60 * 1000 && !reviewed) return true;
+  return age < 15 * 60 * 1000 && Number(d.file_count || 0) > 0 && !reviewed;
+}
+
+function BusyNote({ label = "Apstrāde notiek…" }) {
+  return (<span className="inline-flex items-center gap-1 text-[11px] text-emerald-700">
+    <span className="inline-block w-3 h-3 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" aria-hidden="true" />
+    {label}</span>);
+}
+
+// All identifiers of one document, with what each one is for.
+const REGISTRY_URL = "https://register.example.org/";
+function DocumentIdentifiers({ doc }) {
+  const lieta = doc.case_index ? `${doc.case_index}/${doc.case_year}` : (doc.metadata?.standartaPakotne?.noteikumi?.caseIndex || "");
+  const rows = [
+    ["Dokumenta identifikators", doc.doc_uid, "Vienots visā valsts pārvaldē, nemainīgs (LV-DOK:{iestāde}:{gads}:{UUIDv7}). Pēc tā dokumentu meklē centrālajā reģistrā.", true],
+    ["Reģistrācijas numurs", doc.registration_number, "Iestādes reģistrā; unikāls tikai Iestādē.", false],
+    ["Lieta", lieta, "Lietu klasifikācijas indekss.", false],
+    ["DID", doc.doc_did, "Dokumenta decentralizētais identifikators centrālajā reģistrā.", false],
+    ["Sistēmas Nr.", doc.id != null ? String(doc.id) : "", "Tehnisks DVS datubāzes numurs; ārpus šīs sistēmas neizmanto.", false],
+  ];
+  const copy = (v) => { try { navigator.clipboard.writeText(v); } catch {} };
+  return (
+    <div className="bg-white rounded-lg border mb-4">
+      <div className="px-4 py-2 border-b flex items-center justify-between">
+        <span className="text-sm font-semibold text-gray-800">Identifikatori</span>
+        {doc.doc_uid && <a href={REGISTRY_URL + "#track=" + encodeURIComponent(doc.doc_uid)} target="_blank" rel="noopener noreferrer" className="text-xs text-emerald-700 hover:underline">Atvērt centrālajā reģistrā ↗</a>}
+      </div>
+      <table className="w-full text-sm">
+        <tbody className="divide-y divide-gray-100">
+          {rows.map(([label, value, note, primary]) => (
+            <tr key={label}>
+              <td className="px-4 py-2 text-gray-500 whitespace-nowrap align-top w-52">{label}</td>
+              <td className="px-4 py-2 align-top">
+                {value ? <span className={`font-mono break-all ${primary ? "text-gray-900 font-semibold" : "text-gray-800"}`}>{value}</span> : <span className="text-amber-700">nav piešķirts</span>}
+                {value && <button onClick={() => copy(value)} className="ml-2 text-xs text-gray-400 hover:text-gray-700" title="Kopēt">kopēt</button>}
+                <div className="text-xs text-gray-400 mt-0.5">{note}</div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// ── Document page: summary bar, key data, decision trail, readable timeline ──
+const TITLE_SOURCE_LV = { "dokumenta-virsraksts": "dokumenta paša virsraksts", mi: "MI pēc noteikumiem",
+  rezerves: "rezerves (saturs nav nolasāms)", cilveks: "darbinieks" };
+const PACKAGE_LV = { "lv.dvs.ienakosa-dokumenta-registresana": "Reģistrēšana",
+  "lv.example.iesnieguma-virzisana": "Iesnieguma virzīšana" };
+const DVS_EVENT_LV = { DocumentCreated: "Dokuments izveidots", DocumentReceived: "Dokuments saņemts", DokumentsRegistrets: "Dokuments reģistrēts (LV-DOK piešķirts)",
+  DocumentRegistered: "Dokuments reģistrēts", DocumentMetadataSubmitted: "Metadati nodoti centrālajam reģistram", DocumentSent: "Dokuments nosūtīts",
+  DocumentAssigned: "Nodots izpildei", DocumentDecided: "Izlemts", DocumentArchived: "Arhivēts", "uapf.review.requested": "Pieprasīts darbinieka lēmums",
+  "uapf.review.decided": "Darbinieka lēmums saglabāts" };
+const parseDetails = (e) => { try { return typeof e.details === "string" ? JSON.parse(e.details || "{}") : (e.details || {}); } catch { return {}; } };
+
+function DocumentSummaryBar({ doc }) {
+  const r = doc.metadata?.uapf_result || {};
+  const rv = doc.metadata?.uapf_review;
+  const st = rv ? REVIEW_STATUS[rv.status] : null;
+  const v = (x) => (VALUE_LABELS[x] || x);
+  const chips = [
+    ["Statuss", doc.aprites_statuss ? stdVal(doc.aprites_statuss) : (STATUS_LV[doc.status] || doc.status)],
+    ["Nodaļa", r.department],
+    ["Prioritāte", r.priority && v(r.priority)],
+  ].filter((c) => c[1]);
+  return (
+    <div className="sticky top-0 z-20 bg-gray-50 pt-2 pb-3 mb-3 border-b">
+      <h2 className="text-xl font-bold text-gray-900">{doc.title || "Bez nosaukuma"}</h2>
+      <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-gray-600">
+        <span className="font-mono text-xs text-gray-800" title="Dokumenta identifikators">{doc.doc_uid || "LV-DOK nav piešķirts"}</span>
+        {doc.registration_number && <span title="Reģistrācijas numurs">{doc.registration_number}</span>}
+        {chips.map(([l, val]) => <span key={l}><span className="text-gray-400">{l}:</span> {val}</span>)}
+        <SummaryDeadlineChips doc={doc} />
+        {st && <span className={`text-xs px-2 py-0.5 rounded font-medium ${st.cls}`}>{st.label}</span>}
+      </div>
+    </div>
+  );
+}
+
+function DocumentKeyData({ doc, files }) {
+  const m = doc.metadata || {};
+  const iv = m.ievade || {};
+  const sender = iv.sender || m.sender || {};
+  const vs = m.virsraksts || {};
+  const caseIx = doc.case_index ? `${doc.case_index}/${doc.case_year}` : (m.standartaPakotne?.noteikumi?.caseIndex || "");
+  const types = [...new Set((files || []).map((f) => (MIME_LV?.[f.mime_type] || (f.mime_type || "").split("/").pop() || "").toUpperCase()).filter(Boolean))];
+  const rows = [
+    ["Iesniedzējs", sender.name || sender.email || "—"],
+    ["Kanāls", m.channel || iv.kanals || "—"],
+    ["Saņemts", fmtDT(m.receivedAt || doc.created_at)],
+    ["Lieta", caseIx ? `${caseIx}${doc.case_name ? " · " + doc.case_name : ""}` : "—"],
+    ["Organizācija", doc.org_name || "—"],
+    ["Atbildīgais", doc.assigned_name || "—"],
+    ["Datnes", files?.length ? `${files.length}${types.length ? " · " + types.join(", ") : ""}` : "—"],
+    ["Virsraksta izcelsme", vs.avots ? `${TITLE_SOURCE_LV[vs.avots] || vs.avots}${vs.sakotnejais ? " · sākotnēji: " + vs.sakotnejais : ""}` : "—"],
+  ];
+  return (
+    <div className="bg-white rounded-lg border">
+      <div className="px-4 py-2 border-b text-sm font-semibold text-gray-800">Galvenie dati</div>
+      <dl className="grid grid-cols-1 md:grid-cols-2 gap-x-6">
+        {rows.map(([l, val]) => (
+          <div key={l} className="flex gap-3 px-4 py-2 border-b border-gray-100 text-sm">
+            <dt className="w-40 shrink-0 text-gray-500">{l}</dt><dd className="text-gray-900 break-words min-w-0">{val}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+function DocumentDecisionTrail({ events }) {
+  const rows = (events || []).filter((e) => (e.event_type || "").includes("decision.evaluated"))
+    .map((e) => { const d = parseDetails(e); const x = d.data || {};
+      return { id: e.id, at: e.created_at || d.time, pkg: d.uapfpackageid, decision: x.decisionId,
+               rules: Array.isArray(x.rulesFired) ? x.rulesFired.join(", ") : "", result: x.result || {} }; })
+    .sort((a, b) => (a.id || 0) - (b.id || 0));
+  if (!rows.length) return <div className="text-sm text-gray-400">Lēmumu tabulas vēl nav izpildītas.</div>;
+  return (
+    <div className="bg-white rounded-lg border">
+      <div className="px-4 py-2 border-b text-sm font-semibold text-gray-800">Kas noteica rezultātu (lēmumu tabulas)</div>
+      <table className="w-full text-sm">
+        <thead className="bg-gray-50 text-xs text-gray-500"><tr>
+          <th className="px-4 py-2 text-left font-medium">Process</th><th className="px-4 py-2 text-left font-medium">Lēmums</th>
+          <th className="px-4 py-2 text-left font-medium">Noteikums</th><th className="px-4 py-2 text-left font-medium">Rezultāts</th></tr></thead>
+        <tbody className="divide-y divide-gray-100">
+          {rows.map((r) => (
+            <tr key={r.id}>
+              <td className="px-4 py-2 text-gray-600 whitespace-nowrap">{PACKAGE_LV[r.pkg] || r.pkg || "—"}</td>
+              <td className="px-4 py-2 font-mono text-xs">{r.decision}</td>
+              <td className="px-4 py-2 font-mono text-xs">{r.rules || "—"}</td>
+              <td className="px-4 py-2 text-xs text-gray-700">{Object.entries(r.result).map(([k, v]) => `${k}: ${fmtEventVal(v)}`).join(" · ")}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function DocumentTimeline({ events }) {
+  const items = [...(events || [])].sort((a, b) => (a.id || 0) - (b.id || 0)).map((e) => {
+    const d = parseDetails(e); const x = d.data || {}; const t = e.event_type || "";
+    const at = e.created_at || d.time;
+    if (!t.startsWith("UAPF/")) return { at, group: "DVS", text: DVS_EVENT_LV[t] || t.replace(/_/g, " "), kind: "dvs" };
+    const g = d.uapfsessionid || "process";
+    const pkg = PACKAGE_LV[d.uapfpackageid] || d.uapfpackageid || "Process";
+    if (t.includes("session.created")) return { at, group: g, pkg, text: "Process sākts", kind: "start" };
+    if (t.includes("step.entered")) return { at, group: g, pkg, text: x.nodeName || d.uapfstepid, kind: "step" };
+    if (t.includes("decision.evaluated")) return { at, group: g, pkg, kind: "decision",
+      text: `Lēmums ${x.decisionId || ""}${Array.isArray(x.rulesFired) && x.rulesFired.length ? " (" + x.rulesFired.join(", ") + ")" : ""}` };
+    if (t.includes("session.completed")) return { at, group: g, pkg, text: "Process pabeigts", kind: "end" };
+    if (t.includes("session.suspended")) return { at, group: g, pkg, text: "Gaida darbinieka lēmumu", kind: "wait" };
+    if (t.includes("session.failed")) return { at, group: g, pkg, text: "Neizdevās: " + (x.error || x.reason || "nezināms"), kind: "err" };
+    return null;
+  }).filter(Boolean);
+  const groups = [];
+  for (const it of items) { let gr = groups.find((x) => x.id === it.group); if (!gr) { gr = { id: it.group, pkg: it.pkg || "DVS notikumi", items: [] }; groups.push(gr); } gr.items.push(it); }
+  const dot = { start: "bg-sky-500", step: "bg-gray-400", decision: "bg-violet-500", end: "bg-emerald-500", wait: "bg-amber-500", err: "bg-red-500", dvs: "bg-gray-300" };
+  if (!groups.length) return <div className="text-sm text-gray-400">Notikumu vēl nav.</div>;
+  return (
+    <div className="space-y-3">
+      {groups.map((gr) => (
+        <div key={gr.id} className="bg-white rounded-lg border">
+          <div className="px-4 py-2 border-b text-sm font-semibold text-gray-800 flex justify-between">
+            <span>{gr.pkg}</span>{gr.id !== "DVS" && <span className="font-mono text-xs text-gray-400">{gr.id}</span>}
+          </div>
+          <ol className="px-4 py-2">
+            {gr.items.map((it, i) => (
+              <li key={i} className="flex items-start gap-3 py-1 text-sm">
+                <span className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${dot[it.kind] || "bg-gray-300"}`} />
+                <span className="w-36 shrink-0 text-xs text-gray-400 mt-0.5">{fmtDT(it.at)}</span>
+                <span className={it.kind === "err" ? "text-red-700" : "text-gray-800"}>{it.text}</span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function DocumentTable({ docs, sel, onOpen, docsLoading = false }) {
+  const [sort, setSort] = useState({ key: "created_at", dir: -1 });
+  const [unit, setUnit] = useState(""); const [review, setReview] = useState("");
+  const [term, setTerm] = useState(() => new URLSearchParams(window.location.search).get("termins") || "");
+  const row = (d) => {
+    const m = d.metadata || {}; const r = m.uapf_result || {}; const rv = m.uapf_review || {};
+    const sem = m.semantika || {}; const reg = m.registraNodosana || {};
+    return {
+      d, id: d.id, title: d.title || "", number: d.registration_number || "", uid: d.doc_uid || "",
+      created_at: d.created_at || "", sender: m.sender?.name || d.creator_name || "",
+      // Topic-classifier fields first; an institution that files by its classification scheme has the semantic main topic
+      // and the scheme case's department instead
+      channel: m.channel || "",
+      topic: r.kodaNosaukums || r.kategorijasNosaukums
+        || ((sem.lokals?.temas || []).find((t) => t.loma === "galvena") || (sem.lokals?.temas || [])[0] || {}).nosaukums
+        || r.klasifikacijasNosaukums || "",
+      code: r.kods || r.kategorija || "",
+      joma: r.joma || "", unit: r.vieniba || r.strukturvienibasKods || "", dept: r.department || r.strukturvieniba || "", priority: r.priority || "",
+      review: rv.status || "", files: Number(d.file_count || 0), mime: d.primary_mime || d.mime_type || "",
+      sem: sem.lokals ? (sem.kludas?.length ? "kļūdas" : "ir") : (sem.kludas?.length ? "nav" : ""),
+      reg: reg.nodots ? (reg.semantika ? "ar aprakstu" : "metadati") : "", events: Number(d.event_count || 0),
+      status: d.status || "",
+      lieta: d.case_index ? `${d.case_index}/${d.case_year}` : "",
+      busy: docBusy(d),
+      due: (deadlineInfo(d) || {}).due || "", left: (deadlineInfo(d) || {}).left ?? 999, level: (deadlineInfo(d) || {}).level || 0,
+      dueOpen: !!(deadlineInfo(d) || {}).open,
+    };
+  };
+  const termOk = (x) => !term || (term === "le3" ? x.dueOpen && x.left <= 3 : term === "kavets" ? x.dueOpen && x.left < 0
+    : x.dueOpen && String(Math.min(x.level, 3)) === term);
+  const rows = docs.map(row).filter(x => (!unit || x.unit === unit) && (!review || x.review === review) && termOk(x));
+  const sorted = [...rows].sort((a, b) => (a[sort.key] > b[sort.key] ? 1 : a[sort.key] < b[sort.key] ? -1 : 0) * sort.dir);
+  const units = [...new Map(docs.map(row).filter(x => x.unit).map(x => [x.unit, x.dept])).entries()];
+  const Th = ({ k, children, className = "" }) => (
+    <th onClick={() => setSort(s => ({ key: k, dir: s.key === k ? -s.dir : -1 }))}
+      className={`px-2 py-2 text-left font-medium text-gray-500 cursor-pointer select-none truncate ${className}`}>
+      {children}{sort.key === k ? (sort.dir === 1 ? " ▲" : " ▼") : ""}
+    </th>
+  );
+  return (
+    <div>
+      <div className="flex gap-2 mb-2 text-sm">
+        <select value={unit} onChange={e => setUnit(e.target.value)} className="px-2 py-1.5 border rounded-md">
+          <option value="">Visas struktūrvienības</option>
+          {units.map(([u, n]) => <option key={u} value={u}>{u} — {n}</option>)}
+        </select>
+        <select value={review} onChange={e => setReview(e.target.value)} className="px-2 py-1.5 border rounded-md">
+          <option value="">Visi lēmumi</option>
+          {Object.entries(REVIEW_PILL).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}
+        </select>
+        <select value={term} onChange={e => setTerm(e.target.value)} className="px-2 py-1.5 border rounded-md">
+          <option value="">Visi termiņi</option><option value="le3">≤3 darba dienas</option><option value="kavets">Kavēti</option>
+          <option value="1">1. eskalācijas līmenis</option><option value="2">2. eskalācijas līmenis</option><option value="3">3. līmenis (kavēts)</option>
+        </select>
+        <span className="text-xs text-gray-500 self-center">{sorted.length} dokumenti · {rows.filter(x => x.review === "gaida").length} gaida lēmumu</span>
+      </div>
+      <div className="rounded-lg border border-gray-200 bg-white overflow-x-auto">
+        <table className="w-full text-sm table-fixed [&_td]:overflow-hidden">
+          <colgroup>
+            <col style={{width:"18%"}} /><col style={{width:"7%"}} /><col style={{width:"7%"}} /><col style={{width:"6.5%"}} /><col style={{width:"7.5%"}} />
+            <col style={{width:"9%"}} /><col style={{width:"13%"}} /><col style={{width:"11%"}} /><col style={{width:"8%"}} />
+            <col style={{width:"4.5%"}} /><col style={{width:"4.5%"}} /><col style={{width:"4%"}} />
+          </colgroup>
+          <thead className="bg-gray-50 sticky top-0 z-10 text-xs"><tr>
+            <Th k="title">Dokuments</Th><Th k="number">Nr.</Th><Th k="lieta">Lieta</Th><Th k="created_at">Saņemts</Th><Th k="left">Termiņš</Th><Th k="sender">Iesniedzējs / avots</Th>
+            <Th k="topic">Tēma</Th><Th k="unit">Struktūrvienība</Th><Th k="review">Lēmums</Th>
+            <Th k="sem">Apraksts</Th><Th k="reg">Reģistrs</Th><Th k="files" className="text-right">Datnes</Th>
+          </tr></thead>
+          <tbody className="divide-y divide-gray-100">
+            {sorted.map(x => (
+              <tr key={x.id} onClick={(e) => onOpen(x.d, e)} onAuxClick={(e) => { if (e.button === 1) onOpen(x.d, e); }} className={`cursor-pointer hover:bg-gray-50 ${sel?.id === x.id ? "bg-emerald-50" : ""}`}>
+                <td className="px-2 py-2 max-w-[280px]">
+                  <div className={`truncate font-medium ${x.title ? "text-gray-900" : "text-gray-400 italic"}`} title={x.title}>
+                    <Icon name="document" size={15} className="inline -mt-0.5 mr-1.5 text-gray-400" />{x.title || "Bez nosaukuma"}</div>
+                  <div className="text-[11px] text-gray-400 truncate" title={x.uid}>{x.uid || (x.busy ? <BusyNote /> : "identifikators vēl nav piešķirts")}</div>
+                </td>
+                <td className="px-2 py-2 whitespace-nowrap">{x.number || "—"}<div className="mt-0.5"><Badge s={x.status} /></div></td>
+                <td className="px-2 py-2 whitespace-nowrap text-xs" title={x.d.case_name || ""}>{x.lieta ? <span className="font-mono text-gray-700">{x.lieta}</span> : <span className="text-amber-700">bez lietas</span>}</td>
+                <td className="px-2 py-2 text-gray-600 text-xs">{fmtDT(x.created_at)}</td>
+                <td className="px-2 py-2"><DeadlinePill doc={x.d} compact /></td>
+                <td className="px-2 py-2 max-w-[170px]"><div className="truncate" title={x.sender}>{x.sender || "—"}</div>
+                  {x.channel && <div className="text-[11px] text-gray-400">{x.channel}</div>}</td>
+                <td className="px-2 py-2 max-w-[220px]"><div className="truncate" title={x.topic}>{x.code && <span className="text-gray-500 mr-1">{x.code}</span>}{x.topic || "—"}</div>
+                  {x.priority && <div className={`text-[11px] ${x.priority === "steidzams" ? "text-red-600" : "text-gray-400"}`}>{x.priority}</div>}</td>
+                <td className="px-2 py-2 max-w-[200px]"><div className="truncate" title={x.dept}>{x.dept || "—"}</div>
+                  {x.unit && <div className="text-[11px] text-gray-400 font-mono">{x.unit}</div>}</td>
+                <td className="px-2 py-2">{!x.review && x.busy ? <BusyNote label="apstrādā" /> : x.review ? <span className={`text-[11px] px-1.5 py-0.5 rounded font-medium ${REVIEW_PILL[x.review]?.[1] || "bg-gray-100"}`}>{REVIEW_PILL[x.review]?.[0] || x.review}</span> : <span className="text-gray-300">—</span>}</td>
+                <td className="px-2 py-2 whitespace-nowrap text-xs">{x.sem === "ir" ? <span className="text-green-700">✓ ir</span> : x.sem ? <span className="text-red-600">{x.sem}</span> : <span className="text-gray-300">—</span>}</td>
+                <td className="px-2 py-2 whitespace-nowrap text-xs">{x.reg ? <span className="text-gray-700">{x.reg}</span> : <span className="text-gray-300">—</span>}</td>
+                <td className="px-2 py-2 text-right text-gray-600 whitespace-nowrap">{x.files || "—"}{x.mime && <div className="text-[11px] text-gray-400">{MIME_LV[x.mime] || x.mime.split("/").pop()}</div>}</td>
+              </tr>
+            ))}
+            {!sorted.length && (docsLoading
+              ? <tr><td colSpan={12} className="px-5 py-8 text-center text-gray-500">
+                  <span className="inline-flex items-center gap-2"><span className="inline-block w-4 h-4 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />Ielādē dokumentus…</span></td></tr>
+              : <tr><td colSpan={12} className="px-5 py-8 text-center text-gray-400">Nav dokumentu</td></tr>)}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
 }
 
 function CreateDocForm({ onDone, notify }) {
@@ -406,6 +987,7 @@ function CreateDocForm({ onDone, notify }) {
   };
 
   const [vizCid, setVizCid] = useState(null);
+  const [caseId, setCaseId] = useState(null);
   const generateMetadata = async () => {
     if (!file) return notify("Please select a file first", "error");
     const cid = (window.crypto?.randomUUID?.() || `run-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -438,7 +1020,8 @@ function CreateDocForm({ onDone, notify }) {
       const semanticSummary = aiData.semanticSummary;
       const hasAi = semanticSummary || aiData.sensitivityControl;
       const aiStatus = hasAi ? (["HUMAN", "HYBRID"].includes(semanticSummary?.summarySource) ? "VALIDATED" : "GENERATED") : "SKIPPED";
-      const doc = await api("/documents", { method: "POST", body: JSON.stringify({ title, content_summary: summary, metadata: {}, semantic_summary: semanticSummary, sensitivity_control: aiData.sensitivityControl, ai_summary_status: aiStatus }) });
+      const doc = await api("/documents", { method: "POST", body: JSON.stringify({ title, content_summary: summary, metadata: {}, semantic_summary: semanticSummary, sensitivity_control: aiData.sensitivityControl, ai_summary_status: aiStatus, case_id: caseId }) });
+      openProcesses();
       if (file && doc?.id) {
         try {
           const fd = new FormData();
@@ -502,6 +1085,7 @@ function CreateDocForm({ onDone, notify }) {
   return (
     <div className="bg-white border rounded-lg p-4 mb-4 space-y-3">
       <input value={title} onChange={e=>setTitle(e.target.value)} placeholder="Document title" className="w-full text-sm px-3 py-2 border rounded" />
+      <CasePicker value={caseId} onChange={setCaseId} />
       <input type="file" onChange={handleFileChange} className="text-xs" />
       <div className="flex items-center gap-2">
         <button onClick={generateMetadata} disabled={extracting || !file} className="text-sm px-3 py-1.5 bg-blue-600 text-white rounded disabled:opacity-50">
@@ -969,7 +1553,149 @@ function DocumentProcessPanel({ doc, notify }) {
   );
 }
 
-function DocumentDetail({ doc, onAction, notify }) {
+// Document package of the Dokumentu metadatu standarts v2.0, shown as a small file browser.
+function StandardPackagePanel({ doc, notify }) {
+  const info = doc?.metadata?.standartaPakotne;
+  const [listing, setListing] = useState(null);
+  const [open, setOpen] = useState(null);      // { path, text }
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    setListing(null); setOpen(null);
+    if (!info?.datnes?.length) return;
+    api(`/documents/${doc.id}/package/files`).then(setListing).catch(() => setListing(null));
+  }, [doc.id, info?.izveidots]);
+
+  const fetchFile = async (path, download = false) => {
+    const res = await fetch(`${API}/documents/${doc.id}/package/files/${path.split("/").map(encodeURIComponent).join("/")}${download ? "?download=true" : ""}`,
+      { headers: { Authorization: `Bearer ${authToken}` } });
+    if (!res.ok) throw new Error(`Neizdevās nolasīt ${path}`);
+    return res;
+  };
+
+  const view = async (f) => {
+    if (open?.path === f.path) { setOpen(null); return; }
+    const docx = isDocx(f.path, f.mediaType);
+    if (!docx && !(f.mediaType.startsWith("text/") || f.mediaType.endsWith("xml"))) { download(f.path); return; }
+    try { setLoading(true); const r = await fetchFile(f.path);
+      setOpen(docx ? { path: f.path, blob: await r.blob() } : { path: f.path, text: await r.text() }); }
+    catch (e) { notify(e.message, "error"); } finally { setLoading(false); }
+  };
+
+  const saveBlob = (blob, name) => { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click(); };
+
+  const download = async (path) => {
+    try { const r = await fetchFile(path, true); saveBlob(await r.blob(), path.split("/").pop()); }
+    catch (e) { notify(e.message, "error"); }
+  };
+
+  const downloadZip = async () => {
+    try {
+      const res = await fetch(`${API}/documents/${doc.id}/package`, { headers: { Authorization: `Bearer ${authToken}` } });
+      if (!res.ok) throw new Error("Pakotnes lejupielāde neizdevās");
+      saveBlob(await res.blob(), `${listing?.folder || doc.doc_uid}.zip`);
+    } catch (e) { notify(e.message, "error"); }
+  };
+
+  const kb = (n) => n == null ? "—" : n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`;
+
+  return (
+    <div className="border rounded-lg p-3 space-y-2">
+      <div className="flex items-center justify-between">
+        <div className="text-xs font-medium text-gray-500">Standarta pakotne · Dokumentu metadatu standarts v2.0</div>
+        {info && (
+          <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${info.derigs ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"}`}>
+            {info.derigs ? "✓ atbilst standartam" : "✗ neatbilst standartam"}
+          </span>
+        )}
+      </div>
+
+      {doc.doc_uid ? (
+        <div className="text-xs">
+          <span className="text-gray-400">Dokumenta ID:</span>{" "}
+          <code className="bg-gray-50 px-1 rounded break-all">{doc.doc_uid}</code>
+          <button onClick={() => { navigator.clipboard?.writeText(doc.doc_uid); notify("ID nokopēts"); }} className="ml-2 text-[10px] text-sky-600 hover:underline">kopēt</button>
+        </div>
+      ) : (
+        <div className="text-xs text-gray-400">Vienotais identifikators vēl nav piešķirts. To piešķir process „Ienākošā dokumenta reģistrēšana”, kad dokumentam pievieno pirmo datni.</div>
+      )}
+
+      {info?.problemas?.length > 0 && (
+        <ul className="text-[11px] text-red-700 bg-red-50 rounded px-3 py-2 list-disc list-inside">
+          {info.problemas.map((p, i) => <li key={i}>{p}</li>)}
+        </ul>
+      )}
+
+      {listing && (
+        <>
+          <div className="font-mono text-xs bg-gray-50 rounded border">
+            <div className="px-2 py-1.5 border-b text-gray-600 break-all flex items-center justify-between gap-2">
+              <span>📁 {listing.folder}/</span>
+              <button onClick={() => { window.history.pushState({}, "", "/storage/" + encodeURIComponent(listing.folder)); window.dispatchEvent(new PopStateEvent("popstate")); }}
+                className="font-sans text-[11px] text-sky-600 hover:underline shrink-0">atvērt glabātuvē →</button>
+            </div>
+            {listing.files.map((f) => {
+              const depth = f.path.includes("/") ? 2 : 1;
+              const name = f.path.split("/").pop();
+              return (
+                <div key={f.path}>
+                  {f.path.startsWith("datnes/") && f === listing.files.find((x) => x.path.startsWith("datnes/")) && (
+                    <div className="px-2 py-1 text-gray-600" style={{ paddingLeft: 20 }}>📁 datnes/</div>
+                  )}
+                  <div className={`flex items-center justify-between px-2 py-1 hover:bg-white cursor-pointer ${open?.path === f.path ? "bg-white" : ""}`}
+                       style={{ paddingLeft: depth * 20 }} onClick={() => view(f)}>
+                    <span className={f.missing ? "text-red-600" : "text-gray-800"}>{name.endsWith(".xml") ? "🗎" : "📄"} {name}</span>
+                    <span className="flex items-center gap-3 text-gray-400">
+                      <span>{kb(f.size)}</span>
+                      {(isDocx(f.path, f.mediaType) || f.mediaType.startsWith("text/") || f.mediaType.endsWith("xml")) && !f.missing && (
+                        <button onClick={(e) => { e.stopPropagation(); view(f); }} className="text-sky-600 hover:underline">{open?.path === f.path ? "aizvērt" : "skatīt"}</button>
+                      )}
+                      <button onClick={(e) => { e.stopPropagation(); download(f.path); }} className="text-sky-600 hover:underline">lejupielādēt</button>
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          {loading && <div className="text-xs text-gray-400">Ielādē…</div>}
+          {open && (
+            <div className="border rounded">
+              <div className="flex items-center justify-between px-2 py-1 bg-gray-50 border-b text-xs">
+                <span className="font-mono">{open.path}</span>
+                <button onClick={() => setOpen(null)} className="text-gray-400 hover:text-gray-700">aizvērt ✕</button>
+              </div>
+              {open.blob ? <DocxView blob={open.blob} />
+                : <pre className="text-[11px] leading-snug p-2 overflow-auto max-h-96 whitespace-pre">{open.text}</pre>}
+            </div>
+          )}
+          <div className="flex items-center justify-between text-[11px] text-gray-400">
+            <span>Izveidota: {info?.izveidots ? new Date(info.izveidots).toLocaleString("lv-LV") : "—"}</span>
+            <button onClick={downloadZip} className="text-xs px-2 py-1 bg-sky-600 text-white rounded">⬇ Lejupielādēt pakotni (ZIP)</button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+// Everyday work happens in the Agent; the System shows where (concept "Sistēma un Aģents").
+const AGENT_URL = window.OPENDMS_AGENT_URL || "/agents/lietvediba/";
+
+function DocumentDetail({ doc, user, onAction, notify }) {
+  const isAdmin = ["superadmin", "admin"].includes(user?.role);
+  // The open tab is part of the link (…/documents/<id>#stasts), so a link opens the same tab.
+  const DOC_TABS = ["parskats", "analize", "atbilde", "saturs", "datnes", "process", "aprite", "audits", "arhivs", "vesture", "stasts", "atkludosana", "admin"];
+  const tabFromHash = () => { const h = (window.location.hash || "").replace("#", ""); return DOC_TABS.includes(h) ? h : "parskats"; };
+  const [docTab, setDocTabState] = useState(tabFromHash);
+  const setDocTab = (k) => {
+    setDocTabState(k);
+    try { window.history.replaceState(null, "", window.location.pathname + window.location.search + (k === "parskats" ? "" : "#" + k)); } catch (e) { /* ignore */ }
+  };
+  useEffect(() => {
+    const onHash = () => setDocTabState(tabFromHash());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
   const [sendDid, setSendDid] = useState("");
   const [assignId, setAssignId] = useState("");
   const [decision, setDecision] = useState("");
@@ -1048,50 +1774,95 @@ function DocumentDetail({ doc, onAction, notify }) {
       .catch(() => setSimilar([]));
   }, [doc.id, doc.doc_did, doc.sensitivity_control?.allowCentralization]);
 
+  // Processes run after the upload in the background (redaction, classification,
+  // description take a minute): refresh until a step waits for a person.
+  const recent = doc.created_at && (Date.now() - new Date(doc.created_at).getTime()) < 15 * 60 * 1000;
+  const processing = recent && (doc.files?.length || doc.file_name) && !doc.metadata?.uapf_review;
+  useEffect(() => {
+    if (!processing) return;
+    const t = setInterval(() => onAction(), 5000);
+    return () => clearInterval(t);
+  }, [processing, doc.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const source = doc.semantic_summary?.summarySource || "HUMAN";
   const hasFiles = files.length > 0 || doc.file_name;
   const hasMeta = !!doc.semantic_summary;
 
   return (
-    <div className="p-4 space-y-3 overflow-auto max-h-[80vh]">
-        {doc?.metadata?.uapf_classification && <UapfClassificationCard classification={doc.metadata.uapf_classification} />}
-
-      <div className="flex items-center justify-between">
-        <h3 className="font-bold text-gray-900">{doc.title}</h3>
-        <Badge s={doc.status} />
+    <div className="p-4 space-y-4">
+        {processing && (
+          <div className="text-sm bg-sky-50 border border-sky-200 text-sky-900 rounded p-3 flex items-center gap-2">
+            <span className="inline-block w-3 h-3 rounded-full border-2 border-sky-600 border-t-transparent animate-spin" />
+            Process darbojas: personas datu aizklāšana, klasifikācija, semantiskais apraksts. Lapa atjaunojas pati (~1 min).
+          </div>
+        )}
+      <div className="flex flex-wrap gap-1 border-b -mx-4 px-4 -mt-1">
+        {[["parskats", "Pārskats"], ["analize", doc.metadata?.juridiska_analize?.nosaukums || window.OPENDMS_ANALYSIS_LABEL || "Juridiskā analīze"], ["atbilde", "Atbildes projekts"], ["saturs", "Saturs"], ["datnes", "Datnes un pakotne"], ["process", "Process"],
+          ["aprite", "Aprite"], ["audits", "Audits"], ["arhivs", "Arhivēšana"], ["vesture", "Vēsture"], ["stasts", "Automatizācijas stāsts"], ...(isAdmin ? [["atkludosana", "Atkļūdošana"], ["admin", "Administrēšana"]] : [])]
+          .map(([k, l]) => (
+            <button key={k} onClick={() => setDocTab(k)}
+              className={`text-sm px-3 py-2 -mb-px border-b-2 ${docTab === k ? "border-emerald-600 text-emerald-700 font-medium" : "border-transparent text-gray-500 hover:text-gray-800"}`}>{l}</button>
+          ))}
       </div>
+      {docTab === "parskats" && <div className="space-y-3">
+        <ClassifyCard doc={doc} notify={notify} onDone={onAction} />
+        <DocumentDeadlineCard doc={doc} api={api} notify={notify} onChange={onAction} />
+        {doc?.metadata?.uapf_result
+          ? <ProcessResultCard doc={doc} notify={notify} isAdmin={isAdmin} />
+          : doc?.metadata?.uapf_classification && <UapfClassificationCard classification={doc.metadata.uapf_classification} />}
+        {doc?.metadata?.uapf_result && <WhyCard doc={doc} api={api} />}
+        <DocumentKeyData doc={doc} files={files} />
+        <DocumentIdentifiers doc={doc} />
+      {!isAdmin && (
+        <div className="border-t pt-3 text-xs text-gray-600">
+          Darbs ar šo dokumentu notiek <a className="text-sky-700 underline" href={AGENT_URL}>Lietvedības aģentā</a> (panelis „Mans darbs”).
+        </div>
+      )}
+      </div>}
+      {docTab === "saturs" && <div className="space-y-3">
+        <SatursTab docId={doc.id} docUid={doc.doc_uid} reloadKey={doc.metadata?.standartaPakotne?.izveidots}
+          loadXml={async () => {
+            const r = await fetch(`${API}/documents/${doc.id}/package/files/metadati.xml`, { headers: { Authorization: `Bearer ${authToken}` } });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return r.text();
+          }}>
+          {doc?.metadata?.semantika && (
+            <details className="text-xs">
+              <summary className="cursor-pointer text-ink-500 hover:text-ink-800">Semantiskā apraksta darbības: ģenerēt vēlreiz, reģistram nododamā (centrālā) versija</summary>
+              <SemanticDescriptionCard sem={doc.metadata.semantika} docId={doc.id} notify={notify} />
+            </details>
+          )}
+        </SatursTab>
       {doc.ai_summary_status && (
         <span className={`text-xs px-2 py-0.5 rounded ${summaryBadgeClass[source] || "bg-gray-100 text-gray-700"}`}>
           {source}
         </span>
       )}
 
-      <div className="grid grid-cols-3 gap-2 text-xs">
-        <div><span className="text-gray-400">Reg#</span><div>{doc.registration_number}</div></div>
-        <div><span className="text-gray-400">Org</span><div>{doc.org_name || "—"}</div></div>
-        <div><span className="text-gray-400">Assigned</span><div>{doc.assigned_name || "—"}</div></div>
-      </div>
+      {doc.semantic_summary?.aiConfidenceScore != null && (
+        <div className="text-xs flex items-center gap-2">
+          <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700">AI Confidence: {Math.round(doc.semantic_summary.aiConfidenceScore * 100)}%</span>
+          <span className="text-gray-400">Model: {doc.semantic_summary.aiModelVersion || "—"}</span>
+          {doc.semantic_summary.humanValidationStatus === "PENDING" && (
+            <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-700">Awaiting validation</span>
+          )}
+        </div>
+      )}
 
-      {doc.doc_did && (
-        <div className="text-xs">
-          <span className="text-gray-400">DID:</span>{" "}
-          <code className="bg-gray-50 px-1 rounded break-all">{doc.doc_did}</code>
+      {doc.content_summary && <div className="text-sm text-gray-700 bg-gray-50 rounded p-2">{doc.content_summary}</div>}
+
+      {similar.length > 0 && (
+        <div className="border rounded p-2">
+          <div className="text-xs font-medium mb-1">Similar documents</div>
+          {similar.map((s, idx) => (<div key={idx} className="text-xs text-gray-600">{s.title || s.docDid || JSON.stringify(s)}</div>))}
         </div>
       )}
-      {!doc.doc_did && doc.status !== "draft" && (
-        <div className="text-xs bg-amber-50 border border-amber-200 text-amber-700 rounded px-3 py-2">
-          <div className="font-medium">⚠ No DID assigned — document was not registered in VeriDocs Registry</div>
-          {doc.metadata?._sdk_error && (
-            <div className="mt-1 text-amber-600">SDK error: {doc.metadata._sdk_error}</div>
-          )}
-          {doc.metadata?._sdk_error_trace_id && (
-            <div className="mt-0.5 text-amber-500 text-[10px]">Trace: {doc.metadata._sdk_error_trace_id}</div>
-          )}
-          {!doc.metadata?._sdk_error && (
-            <div className="mt-1 text-amber-600">Check SDK connectivity in Organizations page.</div>
-          )}
-        </div>
-      )}
+
+        {!doc?.metadata?.semantika && !doc.content_summary && <div className="text-sm text-gray-400">Semantiskais apraksts vēl nav izveidots.</div>}
+      </div>}
+      {docTab === "datnes" && <div className="space-y-3">
+      <StandardPackagePanel doc={doc} notify={notify} />
+
 
       <div className="border rounded-lg p-3">
         <div className="flex items-center justify-between mb-2">
@@ -1131,72 +1902,52 @@ function DocumentDetail({ doc, onAction, notify }) {
         )}
       </div>
 
-      <div className="flex gap-2 flex-wrap">
-        <button
-          onClick={generateMetadata}
-          disabled={generating || !hasFiles}
-          className="text-xs px-3 py-1.5 bg-blue-600 text-white rounded disabled:opacity-50 flex items-center gap-1"
-        >
-          {generating ? (<><span className="animate-spin">⟳</span> Ģenerē...</>) : ("🧠 Generate Metadata")}
-        </button>
-        {hasMeta && (
-          <>
-            <button onClick={() => setShowMetadata(true)} className="text-xs px-3 py-1.5 bg-indigo-600 text-white rounded">👁 View Metadata</button>
-            <button onClick={exportMetadataXml} className="text-xs px-3 py-1.5 border border-gray-300 text-gray-700 rounded">📥 Export XML</button>
-          </>
-        )}
-      </div>
-      <SemanticProcessViz correlationId={vizCid} />
+      </div>}
+      {docTab === "process" && <div className="space-y-3">
+        <DocumentDecisionTrail events={doc.events} />
+      <DocumentProcessPanel doc={doc} notify={notify} />
 
-      {doc.semantic_summary?.aiConfidenceScore != null && (
-        <div className="text-xs flex items-center gap-2">
-          <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700">AI Confidence: {Math.round(doc.semantic_summary.aiConfidenceScore * 100)}%</span>
-          <span className="text-gray-400">Model: {doc.semantic_summary.aiModelVersion || "—"}</span>
-          {doc.semantic_summary.humanValidationStatus === "PENDING" && (
-            <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-700">Awaiting validation</span>
+
+      </div>}
+      {docTab === "aprite" && <ApriteTab docId={doc.id} docUid={doc.doc_uid}
+        reloadKey={doc.metadata?.standartaPakotne?.izveidots}
+        loadXml={async () => {
+          const r = await fetch(`${API}/documents/${doc.id}/package/files/aprite.xml`, { headers: { Authorization: `Bearer ${authToken}` } });
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.text();
+        }}>
+        <div className="space-y-3">
+        <ForwardingCard doc={doc} files={files} notify={notify} onAction={onAction} />
+        <MarksCard doc={doc} notify={notify} />
+      {!doc.doc_did && doc.status !== "draft" && (
+        <div className="text-xs bg-amber-50 border border-amber-200 text-amber-700 rounded px-3 py-2">
+          <div className="font-medium">⚠ No DID assigned — document was not registered in VeriDocs Registry</div>
+          {doc.metadata?._sdk_error && (
+            <div className="mt-1 text-amber-600">SDK error: {doc.metadata._sdk_error}</div>
+          )}
+          {doc.metadata?._sdk_error_trace_id && (
+            <div className="mt-0.5 text-amber-500 text-[10px]">Trace: {doc.metadata._sdk_error_trace_id}</div>
+          )}
+          {!doc.metadata?._sdk_error && (
+            <div className="mt-1 text-amber-600">Check SDK connectivity in Organizations page.</div>
           )}
         </div>
       )}
 
-      {doc.content_summary && <div className="text-sm text-gray-700 bg-gray-50 rounded p-2">{doc.content_summary}</div>}
-
-      {similar.length > 0 && (
-        <div className="border rounded p-2">
-          <div className="text-xs font-medium mb-1">Similar documents</div>
-          {similar.map((s, idx) => (<div key={idx} className="text-xs text-gray-600">{s.title || s.docDid || JSON.stringify(s)}</div>))}
-        </div>
-      )}
-
-      <div className="border-t pt-3 space-y-2">
-        <div className="text-xs font-medium text-gray-500">Actions</div>
-        {doc.status === "registered" && (
-          <div className="flex gap-2">
-            <input value={sendDid} onChange={(e) => setSendDid(e.target.value)} placeholder="Recipient org DID" className="flex-1 text-xs px-2 py-1 border rounded" />
-            <button onClick={() => act("/send", { recipient_org_did: sendDid })} className="text-xs px-3 py-1 bg-amber-500 text-white rounded">Send</button>
-          </div>
-        )}
-        {doc.status === "received" && (
-          <div className="flex gap-2">
-            <input value={assignId} onChange={(e) => setAssignId(e.target.value)} placeholder="User ID" className="flex-1 text-xs px-2 py-1 border rounded" />
-            <button onClick={() => act("/assign", { user_id: parseInt(assignId) })} className="text-xs px-3 py-1 bg-teal-500 text-white rounded">Assign</button>
-          </div>
-        )}
-        {doc.status === "assigned" && (
-          <div className="flex gap-2">
-            <input value={decision} onChange={(e) => setDecision(e.target.value)} placeholder="Decision" className="flex-1 text-xs px-2 py-1 border rounded" />
-            <button onClick={() => act("/decide", { decision })} className="text-xs px-3 py-1 bg-green-600 text-white rounded">Decide</button>
-          </div>
-        )}
-        {["registered", "decided"].includes(doc.status) && (
-          <button onClick={() => act("/archive", {})} className="text-xs px-3 py-1 bg-gray-500 text-white rounded">Archive</button>
-        )}
+        {doc.doc_uid && <a href={REGISTRY_URL + "#track=" + encodeURIComponent(doc.doc_uid)} target="_blank" rel="noopener noreferrer" className="inline-block text-sm text-emerald-700 hover:underline">Statuss centrālajā reģistrā ↗</a>}
       </div>
-
-      <DocumentProcessPanel doc={doc} notify={notify} />
-
+      </ApriteTab>}
+      {docTab === "audits" && <AuditsTab docId={doc.id} api={api} />}
+      {docTab === "analize" && <JuridiskaAnalizeTab docId={doc.id} api={api} notify={notify} routing={doc.metadata?.uapf_result} />}
+      {docTab === "atbilde" && <AtbildesProjektsTab docId={doc.id} api={api} notify={notify} token={authToken} />}
+      {docTab === "arhivs" && <div className="space-y-3">
+        <ArchiveCard doc={doc} notify={notify} />
+      </div>}
+      {docTab === "vesture" && <div className="space-y-3">
+        <DocumentTimeline events={doc.events} />
       {doc.events?.length > 0 && (
-        <div className="border-t pt-3">
-          <div className="text-xs font-medium text-gray-500 mb-2">Lifecycle ({doc.events.length} events)</div>
+        <details className="border-t pt-3">
+          <summary className="text-xs font-medium text-gray-500 mb-2 cursor-pointer select-none">Tehniskie notikumi ({doc.events.length}) — atvērt</summary>
           <div className="space-y-1">
             {[...doc.events].sort((a, b) => (b.id || 0) - (a.id || 0)).map((e, i) => {
               const details = typeof e.details === "string" ? JSON.parse(e.details || "{}") : (e.details || {});
@@ -1233,7 +1984,7 @@ function DocumentDetail({ doc, onAction, notify }) {
               );
             })}
           </div>
-        </div>
+        </details>
       )}
 
       {showMetadata && (
@@ -1305,7 +2056,55 @@ function DocumentDetail({ doc, onAction, notify }) {
             </div>
           </div>
         </div>
-      )}
+      )}      </div>}
+      {docTab === "stasts" && <StoryTab doc={doc} api={api} />}
+      {docTab === "atkludosana" && isAdmin && <DebugTab doc={doc} api={api} />}
+      {docTab === "admin" && isAdmin && <div className="space-y-3">
+      <div className="flex gap-2 flex-wrap">
+        <button
+          onClick={generateMetadata}
+          disabled={generating || !hasFiles}
+          className="text-xs px-3 py-1.5 bg-blue-600 text-white rounded disabled:opacity-50 flex items-center gap-1"
+        >
+          {generating ? (<><span className="animate-spin">⟳</span> Ģenerē...</>) : ("🧠 Generate Metadata")}
+        </button>
+        {hasMeta && (
+          <>
+            <button onClick={() => setShowMetadata(true)} className="text-xs px-3 py-1.5 bg-indigo-600 text-white rounded">👁 View Metadata</button>
+            <button onClick={exportMetadataXml} className="text-xs px-3 py-1.5 border border-gray-300 text-gray-700 rounded">📥 Export XML</button>
+          </>
+        )}
+      </div>
+      <SemanticProcessViz correlationId={vizCid} />
+
+
+      {isAdmin && <div className="border-t pt-3 space-y-2">
+        <div className="text-xs font-medium text-gray-500">Administratora darbības (ārpus procesa)</div>
+        {doc.status === "registered" && (
+          <div className="flex gap-2">
+            <input value={sendDid} onChange={(e) => setSendDid(e.target.value)} placeholder="Recipient org DID" className="flex-1 text-xs px-2 py-1 border rounded" />
+            <button onClick={() => act("/send", { recipient_org_did: sendDid })} className="text-xs px-3 py-1 bg-amber-500 text-white rounded">Send</button>
+          </div>
+        )}
+        {doc.status === "received" && (
+          <div className="flex gap-2">
+            <input value={assignId} onChange={(e) => setAssignId(e.target.value)} placeholder="User ID" className="flex-1 text-xs px-2 py-1 border rounded" />
+            <button onClick={() => act("/assign", { user_id: parseInt(assignId) })} className="text-xs px-3 py-1 bg-teal-500 text-white rounded">Assign</button>
+          </div>
+        )}
+        {doc.status === "assigned" && (
+          <div className="flex gap-2">
+            <input value={decision} onChange={(e) => setDecision(e.target.value)} placeholder="Decision" className="flex-1 text-xs px-2 py-1 border rounded" />
+            <button onClick={() => act("/decide", { decision })} className="text-xs px-3 py-1 bg-green-600 text-white rounded">Decide</button>
+          </div>
+        )}
+        {["registered", "decided"].includes(doc.status) && (
+          <button onClick={() => act("/archive", {})} className="text-xs px-3 py-1 bg-gray-500 text-white rounded">Archive</button>
+        )}
+      </div>}
+
+      </div>}
+
     </div>
   );
 }
@@ -1474,7 +2273,7 @@ function BriefingDisplay({ briefing }) {
 }
 
 function UsersPage({ notify, user, route, navigate }) {
-  const ROLES = ["operator", "viewer", "admin", "superadmin"];
+  const ROLES = ["operator", "viewer", "satura_admin", "admin", "superadmin"];
   const userRef = route && route[1] ? route[1] : null;
   const [users, setUsers] = useState([]);
   const [show, setShow] = useState(false);
@@ -1795,7 +2594,7 @@ function OrgsPage({ notify, onViewLogs }) {
             <input value={nf.name} onChange={e=>setNf({...nf,name:e.target.value})}
                    placeholder="Name" className="flex-1 text-sm px-3 py-2 border rounded" />
             <input value={nf.code} onChange={e=>setNf({...nf,code:e.target.value.toLowerCase()})}
-                   placeholder="slug (e.g. ombudsman)"
+                   placeholder="slug (e.g. institution)"
                    className={`w-48 text-sm px-3 py-2 border rounded font-mono ${
                      codeEmpty ? "" : (codeValid ? "border-emerald-300" : "border-red-300 bg-red-50")
                    }`} />
@@ -2148,31 +2947,6 @@ function StructurePage({ type, notify }) {
   </div>);
 }
 
-function ArchivePage({ notify }) {
-  const [batches, setBatches] = useState([]); const [docIds, setDocIds] = useState(""); const [name, setName] = useState("");
-  const load = async () => { try { setBatches(await api("/archive/batches")); } catch(e){notify(e.message,"error");} };
-  useEffect(()=>{load();},[]);
-  const create = async () => { try { const ids = docIds.split(",").map(s=>parseInt(s.trim())).filter(n=>!isNaN(n)); await api("/archive/batches",{method:"POST",body:JSON.stringify({name,document_ids:ids})}); notify("Batch created"); load(); } catch(e){notify(e.message,"error");} };
-  const exp = async (id) => { try { const r = await api(`/archive/batches/${id}/export`,{method:"POST"}); const blob = await r.blob(); const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=`archive-${id}.zip`; a.click(); notify("Export complete"); } catch(e){notify(e.message,"error");} };
-
-  return (<div>
-    <h2 className="text-xl font-bold mb-4">Archive</h2>
-    <div className="bg-white border rounded-lg p-4 mb-4 space-y-2">
-      <input value={name} onChange={e=>setName(e.target.value)} placeholder="Batch name" className="w-full text-sm px-3 py-2 border rounded" />
-      <input value={docIds} onChange={e=>setDocIds(e.target.value)} placeholder="Document IDs (comma-separated)" className="w-full text-sm px-3 py-2 border rounded" />
-      <button onClick={create} className="text-sm px-4 py-2 bg-emerald-600 text-white rounded">Create Batch</button>
-    </div>
-    <div className="bg-white rounded-lg border divide-y">
-      {batches.map(b=>(<div key={b.id} className="px-4 py-3 flex items-center justify-between">
-        <div><div className="text-sm font-medium">{b.name}</div><div className="text-xs text-gray-400">{b.document_count} docs \u00b7 {b.status}</div></div>
-        <button onClick={()=>exp(b.id)} className="text-xs px-3 py-1 bg-blue-600 text-white rounded">Export ZIP</button>
-      </div>))}
-      {!batches.length && <div className="p-6 text-center text-gray-400 text-sm">No archive batches</div>}
-    </div>
-  </div>);
-}
-
-
 function AIInstructionsPage({ notify }) {
   const [instructions, setInstructions] = useState([]);
   const [selected, setSelected] = useState(null);
@@ -2343,6 +3117,287 @@ function SettingsPage({ notify, brand, setBrand }) {
       </div>
     </div>
   </div>);
+}
+
+// Result of a ProcessGit process run on this document (whatever its DMN
+// tables decided) and — when a step waits for a person — the decision buttons.
+const RESULT_LABELS = {
+  joma: "Joma", kategorija: "Kategorija", kategorijasNosaukums: "Kategorijas nosaukums",
+  kods: "Klasifikatora kods", kodaNosaukums: "Tēma", klasifikacijasAvots: "Klasificēja",
+  klasifikacijasPamatojums: "Klasifikācijas pamatojums",
+  visiKodi: "Visas piešķirtās tēmas", iesniegumaVeids: "Iesnieguma veids", veidaPamatojums: "Iesnieguma veida pamatojums",
+  jomaNoteikumi: "Joma pēc noteikumiem (DMN)", macitaVieniba: "Iemācītā struktūrvienība", virzibasPamats: "Virzības noteikums",
+  topic: "Joma", confidence: "Pārliecība", jurisdiction: "Piekritība", reason: "Pamatojums",
+  priority: "Prioritāte", responseDays: "Atbildes termiņš (dienās)", outcome: "Virzības priekšlikums",
+  department: "Nodaļa", vieniba: "Struktūrvienības ID", role: "Loma", klasifikacijasIndekss: "Klasifikācijas indekss",
+  klasifikacijasNosaukums: "Lieta", strukturvieniba: "Struktūrvienība", loma: "Loma",
+  plusma: "Plūsma", termins: "Termiņš (dienās)", glabasanasTermins: "Glabāšanas termiņš",
+  templateId: "Atbildes veidne",
+};
+const VALUE_LABELS = {
+  BT: "Bērnu tiesības", PPT: "Pilsoniskās un politiskās tiesības",
+  SEK: "Sociālās, ekonomiskās un kultūras tiesības", TV: "Tiesiskā vienlīdzība un diskriminācijas novēršana",
+  "bernu-tiesibas": "Bērnu tiesības", "diskriminacijas-noversana": "Diskriminācijas novēršana",
+  "laba-parvaldiba": "Laba pārvaldība", "socialas-tiesibas": "Sociālās tiesības",
+  "civilas-tiesibas": "Civilās un politiskās tiesības", "neskaidrs": "Neskaidrs",
+  "piekritigs": "Piekritīgs", "nav-piekritigs": "Nav piekritīgs",
+  "steidzams": "Steidzams", "augsts": "Augsta", "parasts": "Parasta",
+  "virzit-izskatisanai": "Virzīt izskatīšanai", "uzsakt-parbaudi": "Uzsākt pārbaudi",
+  "parsutit-citai-iestadei": "Pārsūtīt citai iestādei", "atteikt": "Atteikt",
+  "manuala-izvertesana": "Manuāla izvērtēšana",
+  modelis: "Valodas modelis (ar precedentiem)", precedents: "Darbinieka labojums (precedents)", noteikumi: "Noteikumi (DMN)", "izpilde": "Izpildei", "iepazisanas": "Iepazīšanai",
+};
+const REVIEW_STATUS = {
+  gaida: { label: "Gaida darbinieka lēmumu", cls: "bg-amber-100 text-amber-800" },
+  apstiprinats: { label: "Apstiprināts", cls: "bg-green-100 text-green-800" },
+  labots: { label: "Labots un apstiprināts", cls: "bg-sky-100 text-sky-800" },
+  parsutits: { label: "Pārsūtīts citai iestādei", cls: "bg-violet-100 text-violet-800" },
+  noraidits: { label: "Noraidīts — manuāla virzība", cls: "bg-gray-200 text-gray-700" },
+};
+
+function ProcessResultCard({ doc, notify, isAdmin }) {
+  const result = doc.metadata.uapf_result || {};
+  const [review, setReview] = useState(doc.metadata.uapf_review || null);
+  const [comment, setComment] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [fix, setFix] = useState(null);     // {opts, kods, vieniba, iemesls} while correcting
+  const openFix = async () => {
+    try {
+      const o = await api(`/uapf/review/${doc.id}/options`);
+      setFix({ opts: o, kods: result.kods || "", vieniba: result.vieniba || "", iemesls: "" });
+    } catch (e) { notify?.(e.message, "error"); }
+  };
+  const sendFix = async () => {
+    const changes = { labojumaIemesls: fix.iemesls };
+    if (fix.kods && fix.kods !== (result.kods || "")) changes.labotsKods = fix.kods;
+    if (fix.vieniba && fix.vieniba !== (result.vieniba || "")) changes.labotaVieniba = fix.vieniba;
+    if (!changes.labotsKods && !changes.labotaVieniba) { notify?.("Nekas nav mainīts", "error"); return; }
+    if (!fix.iemesls.trim()) { notify?.("Ierakstiet, kāpēc — no tā sistēma mācās", "error"); return; }
+    setBusy(true);
+    try {
+      const r = await api(`/uapf/review/${doc.id}`, { method: "POST", body: JSON.stringify({ decision: "labots", comment: fix.iemesls, changes }) });
+      setReview(r.review); setFix(null);
+      notify?.(`Labojums saglabāts kā precedents; process: ${r.state}`);
+    } catch (e) { notify?.(e.message, "error"); }
+    setBusy(false);
+  };
+  const rows = Object.keys(RESULT_LABELS).filter((k) => result[k] !== undefined && result[k] !== null && result[k] !== "");
+  const show = (k) => {
+    const v = result[k];
+    if (k === "confidence" && typeof v === "number") return `${Math.round(v * 100)}%`;
+    return VALUE_LABELS[v] || String(v);
+  };
+  const decide = async (decision) => {
+    setBusy(true);
+    try {
+      const r = await api(`/uapf/review/${doc.id}`, { method: "POST", body: JSON.stringify({ decision, comment: comment || null }) });
+      setReview(r.review);
+      notify?.(`Lēmums saglabāts; process: ${r.state}`);
+    } catch (e) { notify?.(e.message, "error"); }
+    setBusy(false);
+  };
+  const st = review ? (REVIEW_STATUS[review.status] || { label: review.status, cls: "bg-gray-100" }) : null;
+  const draft = doc.metadata.uapf_draft;
+  return (
+    <div className="mt-3 bg-gradient-to-br from-emerald-50 to-white border-2 border-emerald-300 rounded-lg p-4">
+      <div className="flex items-center justify-between mb-3">
+        <h4 className="font-semibold text-emerald-900">⚙️ Klasifikācija un virzība</h4>
+        {result.sessionId && <span className="text-xs text-gray-500 font-mono">{result.sessionId}</span>}
+      </div>
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+        {rows.map((k) => (
+          <div key={k} className={["reason", "klasifikacijasNosaukums", "klasifikacijasPamatojums", "kodaNosaukums", "veidaPamatojums", "virzibasPamats"].includes(k) ? "col-span-2" : ""}>
+            <dt className="text-xs uppercase tracking-wide text-gray-500">{RESULT_LABELS[k]}</dt>
+            <dd className="font-medium text-gray-900">{show(k)}</dd>
+          </div>
+        ))}
+      </dl>
+      {Array.isArray(result.kandidati) && result.kandidati.length > 1 && (
+        <div className="mt-3 pt-3 border-t border-emerald-200">
+          <div className="text-xs uppercase tracking-wide text-gray-500 mb-1">Modeļa kandidāti (1. izmantots; 2. un 3. — pārskatītājam)</div>
+          <ol className="space-y-1 text-sm list-decimal list-inside">
+            {result.kandidati.map((c, i) => (
+              <li key={c.kods} className={i === 0 ? "font-medium" : "text-gray-700"}>
+                {c.kods} — {c.kodaNosaukums} <span className="text-xs text-gray-500">({VALUE_LABELS[c.joma] || c.joma}{typeof c["parliecība"] === "number" ? `, ${Math.round(c["parliecība"] * 100)}% pēc modeļa` : ""})</span>
+                {c.pamatojums && <div className="text-xs text-gray-600 ml-5">{c.pamatojums}</div>}
+                {c.citats && <div className="text-xs text-gray-500 ml-5 italic">„{c.citats}”</div>}
+              </li>
+            ))}
+          </ol>
+          {Array.isArray(result.papildkodi) && result.papildkodi.length > 0 && (
+            <div className="text-xs text-gray-600 mt-2">Papildu tēmas: {result.papildkodi.map((c) => `${c.kods} — ${c.kodaNosaukums}`).join("; ")}</div>
+          )}
+        </div>
+      )}
+      {draft && (
+        <div className="mt-3 pt-3 border-t border-emerald-200">
+          <div className="flex items-center justify-between mb-1">
+            <span className="text-xs uppercase tracking-wide text-gray-500">
+              Atbildes projekts · {draft.templateId} v{draft.templateVersion}{draft.templateSynthetic ? " (sintētiska veidne)" : ""}
+            </span>
+            {Array.isArray(draft.missingElements) && (
+              <span className={`text-xs px-2 py-0.5 rounded ${draft.missingElements.length ? "bg-red-100 text-red-700" : "bg-green-100 text-green-700"}`}>
+                {draft.missingElements.length ? `Trūkst: ${draft.missingElements.join(", ")}` : "Obligātie elementi ir"}
+              </span>
+            )}
+          </div>
+          <pre className="whitespace-pre-wrap text-sm bg-white border rounded p-3 font-sans">{draft.text}</pre>
+        </div>
+      )}
+      {review && (
+        <div className="mt-3 pt-3 border-t border-emerald-200 space-y-2">
+          <span className={`text-xs px-2 py-0.5 rounded font-semibold ${st.cls}`}>{st.label}</span>
+          {review.status === "gaida" && fix ? (
+            <div className="space-y-2 bg-sky-50 border border-sky-200 rounded p-3">
+              <div className="text-xs text-sky-900">Labojums tiks saglabāts kā precedents: nākamajiem līdzīgajiem dokumentiem sistēma to ņems vērā.</div>
+              <label className="block text-xs text-gray-600">Pareizā tēma (klasifikators {fix.opts.versija})
+                <select className="mt-1 w-full border rounded p-1.5 text-sm" value={fix.kods} onChange={(e) => setFix({ ...fix, kods: e.target.value })}>
+                  <option value="">— nemainīt —</option>
+                  {["BT", "PPT", "SEK", "TV"].map((j) => (
+                    <optgroup key={j} label={VALUE_LABELS[j] || j}>
+                      {fix.opts.kodi.filter((c) => c.joma === j).map((c) => (
+                        <option key={c.kods} value={c.kods}>{c.kods} — {c.cels}</option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+              </label>
+              <label className="block text-xs text-gray-600">Pareizā struktūrvienība (atstājiet, ja to nosaka tēma)
+                <select className="mt-1 w-full border rounded p-1.5 text-sm" value={fix.vieniba} onChange={(e) => setFix({ ...fix, vieniba: e.target.value })}>
+                  <option value="">— pēc tēmas —</option>
+                  {fix.opts.vienibas.map((u) => <option key={u.id} value={u.id}>{u.id} — {u.nosaukums}</option>)}
+                </select>
+              </label>
+              <textarea className="w-full border rounded p-2 text-sm" rows={2} placeholder="Kāpēc sistēmas priekšlikums bija nepareizs? (obligāti)"
+                value={fix.iemesls} onChange={(e) => setFix({ ...fix, iemesls: e.target.value })} />
+              <div className="flex gap-2">
+                <button disabled={busy} onClick={sendFix} className="px-3 py-1.5 rounded bg-sky-600 text-white text-sm disabled:opacity-50">Saglabāt labojumu</button>
+                <button disabled={busy} onClick={() => setFix(null)} className="px-3 py-1.5 rounded bg-gray-200 text-gray-800 text-sm">Atcelt</button>
+              </div>
+            </div>
+          ) : review.status === "gaida" && (!isAdmin || (review.decisions || []).length) ? (
+            <div className="text-sm text-gray-700">
+              Gaida soli <b>{review.stepId}</b>{review.role ? <> ({review.role})</> : null}. To pabeidz{" "}
+              <a className="text-sky-700 underline" href={AGENT_URL}>Lietvedības aģentā</a> — panelī „Mans darbs”.
+            </div>
+          ) : review.status === "gaida" ? (
+            <div className="space-y-2">
+              <textarea className="w-full border rounded p-2 text-sm" rows={2} placeholder="Komentārs (nav obligāts)"
+                value={comment} onChange={(e) => setComment(e.target.value)} />
+              <div className="flex gap-2">
+                <button disabled={busy} onClick={() => decide("apstiprinats")} className="px-3 py-1.5 rounded bg-emerald-600 text-white text-sm disabled:opacity-50">Apstiprināt</button>
+                <button disabled={busy} onClick={openFix} className="px-3 py-1.5 rounded bg-sky-600 text-white text-sm disabled:opacity-50">Labot klasifikāciju / nodaļu</button>
+                <button disabled={busy} onClick={() => decide("noraidits")} className="px-3 py-1.5 rounded bg-gray-200 text-gray-800 text-sm disabled:opacity-50">Noraidīt — manuāla virzība</button>
+              </div>
+            </div>
+          ) : (
+            <div className="text-xs text-gray-600">
+              {review.decidedBy && <>Lēma: {review.decidedBy}</>}
+              {result.labots && result.ieprieksejais && <> · sistēma bija ieteikusi {result.ieprieksejais.kods || result.ieprieksejais.kategorija || "—"} / {result.ieprieksejais.vieniba || "—"}; labojums saglabāts kā precedents Nr. {result.precedents}</>}
+              {review.comment && <> · „{review.comment}”</>}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Semantic description (dvs/dokumentu-semantikas-formats): what the reviewer sees
+// before approving, and whether the de-identified central layer was made.
+const CLAIM_STATUS = {
+  apgalvots: "apgalvo", pieprasits: "lūdz", apliecinats: "apliecina", noliegts: "noliedz", secinats: "secināts",
+};
+const PREDICATE_LV = {
+  "iesnieguma-prieksmets": "Priekšmets", "iespejamais-parkapums": "Iespējamais pārkāpums", "lugums": "Lūgums",
+  "notikuma-laiks": "Laiks", "tiesvediba": "Tiesvedība", "kaitejums-turpinas": "Kaitējums turpinās",
+  "ieprieksejas-versanas": "Iepriekšējās vēršanās", "normativa-atsauce": "Normatīvā atsauce",
+  "dokumenta-merkis": "Mērķis", "termins": "Termiņš", "pielikums": "Pielikums",
+};
+function SemanticDescriptionCard({ sem: initial, docId, notify }) {
+  const [view, setView] = useState("lokals");
+  const [sem, setSem] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const regenerate = async () => {
+    setBusy(true);
+    try {
+      await api(`/uapf/semantics/${docId}/regenerate`, { method: "POST" });
+      const d = await api(`/documents/${docId}`);
+      setSem(d.metadata?.semantika || {});
+      notify?.("Semantiskais apraksts izveidots no jauna");
+    } catch (e) { notify?.(e.message, "error"); }
+    setBusy(false);
+  };
+  const again = (
+    <button disabled={busy} onClick={regenerate} className="text-xs px-2 py-0.5 rounded border bg-white text-gray-700 disabled:opacity-50">
+      {busy ? "Ģenerē…" : "Ģenerēt vēlreiz"}
+    </button>
+  );
+  const local = sem.lokals;
+  const central = sem.centrals || sem.centralaPrieksskatijums;
+  const d = view === "centrals" && central ? central : local;
+  if (!local) {
+    return (
+      <div className="mt-3 border rounded-lg p-3 text-sm text-red-700 bg-red-50 flex items-start justify-between gap-3">
+        <span>Semantiskais apraksts nav izveidots: {(sem.kludas || []).join("; ")}</span>{again}
+      </div>);
+  }
+  const who = Object.fromEntries((d.dalibnieki || []).map((p) => [p.id, p.nosaukums || p.loma]));
+  const proj = sem.projekcija;
+  const rev = d.izcelsme?.parskatisana?.statuss;
+  return (
+    <div className="mt-3 border-2 border-indigo-200 rounded-lg p-4 bg-white">
+      <div className="flex items-center justify-between mb-2">
+        <h4 className="font-semibold text-indigo-900">Semantiskais apraksts</h4>
+        <div className="flex gap-1 text-xs">
+          {again}
+          {["lokals", "centrals"].map((v) => (
+            <button key={v} disabled={v === "centrals" && !central} onClick={() => setView(v)}
+              className={`px-2 py-0.5 rounded border ${view === v ? "bg-indigo-600 text-white border-indigo-600" : "bg-white text-gray-600"} disabled:opacity-40`}>
+              {v === "lokals" ? "Iestādē (lokālais)" : "Reģistram (centrālais)"}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="text-xs text-gray-500 mb-2">
+        MI ģenerēts · {rev === "neparskatits" ? "nav pārskatīts" : rev === "labots" ? "pārskatīts un labots" : "pārskatīts"} ·
+        profils {d.profils} · formāts {d.formataVersija} · {d.izcelsme?.noteikumuVersija}
+      </div>
+      <p className="text-sm text-gray-900 leading-relaxed">{d.kopsavilkums?.teksts}</p>
+      <div className="flex flex-wrap gap-1 mt-2">
+        {(d.temas || []).map((t, i) => (
+          <span key={i} title={t.shema} className={`text-xs px-2 py-0.5 rounded ${t.shema?.includes("eurovoc") ? "bg-indigo-50 text-indigo-800" : "bg-emerald-50 text-emerald-800"}`}>
+            {t.shema?.includes("eurovoc") ? "EuroVoc" : "Klasifikators"} {t.kods} {t.nosaukums}
+          </span>
+        ))}
+        {(d.pazimes || []).map((p, i) => <span key={"p" + i} className="text-xs px-2 py-0.5 rounded bg-gray-100 text-gray-700">{p.kods}: {p.vertiba}</span>)}
+      </div>
+      <table className="w-full text-xs mt-3">
+        <tbody>
+          {(d.apgalvojumi || []).map((a) => (
+            <tr key={a.id} className="border-t align-top">
+              <td className="py-1 pr-2 text-gray-500 whitespace-nowrap">{PREDICATE_LV[a.predikats] || a.predikats}</td>
+              <td className="py-1 pr-2"><span className="text-gray-500">{who[a.apgalvo] || a.apgalvo} {CLAIM_STATUS[a.statuss] || a.statuss}:</span> {a.vertiba}
+                {a.laiks?.datums && <span className="text-gray-400"> ({a.laiks.datums})</span>}</td>
+              <td className="py-1 text-gray-400 whitespace-nowrap">{(a.pieradijumi || []).map((e) => e.lapa ? `${e.lapa}. lpp.` : "").filter(Boolean).join(", ")}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {(d.nenoteiktibas || []).length > 0 && (
+        <div className="text-xs text-amber-700 mt-2">Nav noteikts: {d.nenoteiktibas.map((u) => `${u.lauks} (${u.iemesls})`).join("; ")}</div>
+      )}
+      {(sem.kludas || []).length > 0 && <div className="text-xs text-red-700 mt-2">Formāta pārbaude: {sem.kludas.slice(0, 4).join("; ")}</div>}
+      {proj && (
+        <div className={`text-xs mt-2 px-2 py-1 rounded ${proj.derigs ? "bg-green-50 text-green-800" : "bg-red-50 text-red-800"}`}>
+          Centrālais slānis: {proj.derigs ? "atbilst — var nodot reģistram" : "neatbilst — netiek nodots"} ·
+          noņemti {proj.nonemti?.length || 0} lauki, vispārināti {proj.visparinati || 0}, aizstāti {proj.aizstati || 0}
+          {(proj.atradumi || []).length > 0 && <> · atrasts: {proj.atradumi.map((f) => f.iemesls).join(", ")}</>}
+          {(proj.modelaAtradumi || []).length > 0 && <> · modeļa pārbaude: {proj.modelaAtradumi.map((f) => f.iemesls).join("; ")}</>}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function UapfClassificationCard({ classification }) {

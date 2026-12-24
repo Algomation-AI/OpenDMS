@@ -100,7 +100,7 @@ const FLOW = [
   { id:"RouteToDepartment", kind:"decision", arch:"engine", n:6, chip:"route-to-department",
     name:{lv:"Maršrutēt uz nodaļu",en:"Route to department"},
     desc:{lv:"DMN tabula route-to-department izvēlas atbildīgo iestādes nodaļu.",
-          en:"The route-to-department DMN table picks the responsible unit of the Ombudsman office."} },
+          en:"The route-to-department DMN table picks the responsible unit of the institution."} },
   { id:"RecordClassification", kind:"io", arch:"opendms", n:7, chip:"data.write@1",
     name:{lv:"Saglabāt klasifikāciju",en:"Record classification"},
     desc:{lv:"Dzinējs ieraksta klasifikācijas rezultātu atpakaļ OpenDMS, izmantojot spēju data.write.",

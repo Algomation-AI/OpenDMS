@@ -104,6 +104,9 @@ TOOLS: list[dict[str, Any]] = [
     },
 ]
 
+from opendms.mcp import lietveda as _lietveda  # noqa: E402
+
+TOOLS += _lietveda.TOOLS
 TOOL_INDEX = {t["name"]: t for t in TOOLS}
 
 
@@ -158,7 +161,7 @@ async def _document_search(args: dict, ctx: dict) -> dict:
     params: list[Any] = []
     if q:
         params.append(f"%{q}%")
-        sql += f" AND (title ILIKE ${len(params)} OR registration_number ILIKE ${len(params)})"
+        sql += f" AND (title ILIKE ${len(params)} OR registration_number ILIKE ${len(params)} OR doc_uid ILIKE ${len(params)})"
     if status:
         params.append(status)
         sql += f" AND status = ${len(params)}"
@@ -250,4 +253,5 @@ HANDLERS = {
     "classify_document": _classify_document,
     "start_agent_run": _start_agent_run,
     "agent_run_status": _agent_run_status,
+    **_lietveda.HANDLERS,
 }

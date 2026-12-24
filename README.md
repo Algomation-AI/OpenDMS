@@ -32,6 +32,14 @@ OpenDMS is designed around **events and processes**, not around a document datab
 - **Document lifecycle** — created → registered → sent → received → assigned → decided → archived, every transition a signed VC.
 - **External process & classifier packs** — UAPF process packages drive routing, classification, and structured extraction; added without code changes (see [UAPF Integration](#uapf-integration)).
 - **AI review (human-in-the-loop)** — generate an editable semantic summary and sensitivity assessment before a document is created; reviewed, never auto-applied.
+- **Intake channels** — public submission form, e-mail box, scanned paper, e-address (tested against the emulator in `div-emulator/`) and a document channel for other organisations' agents (A2A).
+- **Deadlines and tasks** — reply deadline calculated from the process package, reminders, extensions and hand-over between units.
+- **Learning from corrections** — staff corrections become precedents and, after a set number of repeats, routing and priority rules.
+- **Explained decisions** — every proposed topic, unit, priority and deadline shows the rule, source or precedent behind it.
+- **Legal analysis and reply drafts** — sources retrieved and verified unit by unit through the CorpusX connector.
+- **Archive** — case files, retention, PDF/A renditions and transfer packages for the national archive (tested against `lna-simulator/`).
+- **Connectors** — Namejs, Jira Cloud, e-mail, file store and CorpusX; SAP and Medus are declared as placeholders.
+- **Test campaigns** — run a set of documents through a process package and compare the results with the expected ones.
 - **Pluggable storage** — local filesystem, S3-compatible (MinIO/AWS/Wasabi), or Azure Blob.
 - **Registers & classification** — hierarchical, importable/exportable as JSON.
 - **Users & organizations** — role-based access (superadmin / admin / operator / viewer); per-organization DID registration via the SDK.
@@ -52,11 +60,13 @@ The central node is **optional and additive** — start standalone, add the Regi
 git clone https://github.com/Algomation-AI/OpenDMS.git
 cd OpenDMS
 cp .env.example .env
+sed -i "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/; s/^SECRET_KEY=.*/SECRET_KEY=$(openssl rand -hex 32)/" .env
+mkdir -p sdk-agent-store && touch sdk-agent-store/database.sqlite
 docker compose up --build
 ```
 
 - **Frontend**: http://localhost:8080
-- **API (Swagger)**: http://localhost:8002/docs
+- **API (Swagger)**: http://localhost:18002/docs
 - **Default login**: admin@opendms.local / admin (change in `.env`)
 
 ## Stack
@@ -81,7 +91,7 @@ OpenDMS never talks to the Register directly. All DID/VC operations are brokered
 
 **Flow:** `OpenDMS → VeriDocs SDK → VeriDocs Register`
 
-The `sdk` service needs `REGISTRY_URL`, `REGISTRY_EMAIL`, `REGISTRY_PASSWORD`. When the Register runs as a separate Compose stack, attach the `sdk` service to the Register's Docker network so it can reach the Register API. Health/readiness is exposed via `GET /api/health` and `GET /api/sdk/setup-status`; a returned local DID alone does not prove central registration — treat a DID as centrally ready only when `registry_connected`, `registry_authenticated`, `org_registered_in_registry`, `org_verified_in_registry`, and `org_did_configured` are all true.
+The `sdk` service needs `REGISTRY_URL`, `REGISTRY_EMAIL`, `REGISTRY_PASSWORD`. When the Register runs as a separate Compose stack, add `-f docker-compose.register.yml` to attach the `sdk` service to the Register's Docker network. Health/readiness is exposed via `GET /api/health` and `GET /api/sdk/setup-status`; a returned local DID alone does not prove central registration — treat a DID as centrally ready only when `registry_connected`, `registry_authenticated`, `org_registered_in_registry`, `org_verified_in_registry`, and `org_did_configured` are all true.
 
 ## Storage configuration
 
@@ -132,6 +142,18 @@ OpenDMS is a **host** in the [UAPF Integration Protocol](https://github.com/UAPF
 | `ai.extract@1` | Structured extraction per the schema declared by the active process package |
 | `data.write@1` | Writes the structured result and mirrors it to `documents.metadata` |
 | `event.emit@1` | Appends a typed event to the document event log |
+
+**Dokumentu metadatu standarts v2.0** (`src/opendms/standard/`). Three further capabilities let a process register a document under the Latvian public-sector document metadata standard (ProcessGit `dvs/dokumentu-metadatu-standarts`):
+
+| Capability | Implementation |
+|---|---|
+| `identifier.assign@1` | Gives the document its `LV-DOK:{ORG}:{YEAR}:{UUIDv7}` identifier and each file an `LV-DATNE` identifier; records `DokumentsRegistrets`. `ORG` is the organisation's `std_code` (VPK ID, ATVK code or UR registration number). Idempotent. |
+| `storage.prepare@1` | Creates the package folder `pakotnes/LV-DOK_…/` in document storage and copies the files into `datnes/` |
+| `package.build@1` | Writes `metadati.xml`, `izsekosana.xml` and `SHA256SUMS`, validates them against the standard's XSDs and checksums, and fails the step if the package does not conform. Rules (document type, nomenclature case, retention, access status) arrive as process variables, normally from the package's DMN tables. |
+
+The package is downloadable at `GET /api/documents/{id}/package`. The organisation's code is set in `organizations.std_code`; without it the process stops with a clear error rather than inventing an identifier.
+
+`OPENDMS_PROCESSGIT_TOKEN` (optional): a read-only ProcessGit token sent with package syncs, for ProcessGit instances that require sign-in.
 
 **Adding a process:**
 1. Drop a `.uapf` package into `./uapf-packages/`.

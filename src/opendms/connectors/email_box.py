@@ -1,12 +1,11 @@
 """Mailbox connector — IMAP inbound, SMTP outbound. Real implementation.
 
-This is the intake path used by a district-heating utility: documents arrive as e-mail to a
+Documents arrive as e-mail to a
 shared address, get polled from IMAP, and become OpenDMS documents with their
-attachments. Nothing existed for this in either OpenDMS or OpenITSM — OpenITSM
-had two enum values and a README saying "Placeholder".
+attachments.
 
-DELIBERATELY PLAIN IMAP/SMTP, not Graph/EWS. Rihards confirmed a plain mailbox,
-which keeps the connector vendor-neutral: the same driver works against
+DELIBERATELY PLAIN IMAP/SMTP, not Graph/EWS. A plain mailbox
+keeps the connector vendor-neutral: the same driver works against
 Exchange with IMAP enabled, Zimbra, Postfix/Dovecot or MailEnable. If Exchange
 Online with modern auth is ever mandated, that is a *second* driver (kind
 email_graph), not a rewrite of this one.
@@ -172,6 +171,8 @@ def _fetch_sync(config: dict, secret: dict, limit: int, unseen_only: bool) -> di
                 "subject": _decode(msg.get("Subject")),
                 "from": _decode(msg.get("From")),
                 "to": _decode(msg.get("To")),
+                "auto_submitted": _s(msg.get("Auto-Submitted")).lower(),
+                "precedence": _s(msg.get("Precedence")).lower(),
                 "received_at": received,
                 "body": body[:100000],
                 "attachments": attachments,
@@ -207,8 +208,12 @@ def _send_sync(config: dict, secret: dict, inputs: dict) -> dict:
     port = int(_s(config.get("smtp_port"), "587" if starttls else "25"))
     msg = EmailMessage()
     msg["From"] = _s(config.get("from_address")) or user
+    if _s(config.get("reply_to")):
+        msg["Reply-To"] = _s(config.get("reply_to"))   # e.g. sent via a relay as noreply@, answers go to the intake box
     msg["To"] = inputs["to"]
     msg["Subject"] = inputs.get("subject") or "(no subject)"
+    if inputs.get("auto_submitted"):
+        msg["Auto-Submitted"] = "auto-replied"  # RFC 3834: other robots must not answer
     if inputs.get("in_reply_to"):
         msg["In-Reply-To"] = inputs["in_reply_to"]
         msg["References"] = inputs["in_reply_to"]
@@ -221,7 +226,9 @@ def _send_sync(config: dict, secret: dict, inputs: dict) -> dict:
     with smtplib.SMTP(host, port, timeout=_TIMEOUT) as s:
         if starttls:
             s.starttls()
-        if user and password:
+        # smtp_auth false: an internal relay that accepts by client address (lab-mailrelay), no login
+        smtp_auth = config.get("smtp_auth", True) not in (False, "false", "False", 0, "0")
+        if smtp_auth and user and password:
             s.login(user, password)
         s.send_message(msg)
     return {"sent": True, "to": inputs["to"]}

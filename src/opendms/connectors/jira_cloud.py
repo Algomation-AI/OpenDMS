@@ -29,7 +29,7 @@ CONFIG_FIELDS = (
     Field("base_url", "Base URL", placeholder="https://example.atlassian.net",
           help="Site URL without a trailing path."),
     Field("email", "Account e-mail", help="The Atlassian account the API token belongs to."),
-    Field("project_key", "Project key", placeholder="RS",
+    Field("project_key", "Project key", placeholder="DOC",
           help="Default project for created issues; a process step can override it."),
     Field("issue_type", "Issue type", required=False, placeholder="Task",
           help="Defaults to Task."),

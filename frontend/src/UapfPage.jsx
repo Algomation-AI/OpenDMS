@@ -67,7 +67,7 @@ const PRIORITY_STYLE = {
 // ═══════════════════════════════════════════════════════════════
 
 export default function UapfPage({ notify, user, route, navigate }) {
-  const TAB_IDS = ["system", "demo", "triggers", "sessions", "packages"];
+  const TAB_IDS = ["system", "demo", "triggers", "sessions", "packages", "learning"];
   const tab = TAB_IDS.includes(route && route[1]) ? route[1] : "system";
   const itemId = route && route[2] ? decodeURIComponent(route[2]) : null;
   const setTab = (id) => navigate("/uapf/" + id);
@@ -78,6 +78,7 @@ export default function UapfPage({ notify, user, route, navigate }) {
     { id: "triggers", label: "Trigeri",       icon: "⚙"  },
     { id: "sessions", label: "Sesijas",       icon: "📜" },
     { id: "packages", label: "Pakešu bibliotēka", icon: "📦" },
+    { id: "learning", label: "Mācīšanās no labojumiem", icon: "🎓" },
   ];
 
   return (
@@ -109,6 +110,7 @@ export default function UapfPage({ notify, user, route, navigate }) {
       {tab === "triggers" && <TriggersTab notify={notify} />}
       {tab === "sessions" && <SessionsTab notify={notify} navigate={navigate} selectedId={itemId} />}
       {tab === "packages" && <PackagesTab notify={notify} user={user} />}
+      {tab === "learning" && <LearningTab notify={notify} />}
     </div>
   );
 }
@@ -468,7 +470,7 @@ function ProcessInfoCard({ info }) {
   );
 
   // Pull source URL from manifest owners (if present) — best-effort
-  const sourceUrl = `https://processgit.org/AI_Sandbox/${proc.id || "iesnieguma-izskatisana"}`;
+  const sourceUrl = info.source_url || null;
 
   return (
     <div className="bg-gradient-to-br from-emerald-50 to-white rounded border border-emerald-200 p-4">
@@ -481,10 +483,16 @@ function ProcessInfoCard({ info }) {
             {m.name || proc.name || info.packageId}
           </h2>
         </div>
-        <a href={sourceUrl} target="_blank" rel="noopener"
-           className="text-xs px-2 py-1 rounded border border-gray-300 text-gray-600 hover:bg-white shrink-0">
-          ↗ ProcessGit
-        </a>
+        {sourceUrl ? (
+          <a href={sourceUrl} target="_blank" rel="noopener"
+             className="text-xs px-2 py-1 rounded border border-gray-300 text-gray-600 hover:bg-white shrink-0">
+            ↗ ProcessGit
+          </a>
+        ) : (
+          <span className="text-xs px-2 py-1 rounded border border-amber-300 text-amber-700 shrink-0">
+            nav sinhronizēts no ProcessGit
+          </span>
+        )}
       </div>
 
       {m.description && (
@@ -844,7 +852,7 @@ function CreateTriggerModal({ onClose, onCreated, notify }) {
         <h3 className="text-lg font-semibold mb-4">Jauns trigeris</h3>
         <div className="space-y-3">
           {[
-            ["Nosaukums",   "name",          "Ombudsman (example) — DocumentReceived"],
+            ["Nosaukums",   "name",          "Complaints (example) — DocumentReceived"],
             ["Apraksts",    "description",   ""],
             ["package_id",  "package_id",    ""],
             ["process_id",  "process_id",    ""],
@@ -864,6 +872,7 @@ function CreateTriggerModal({ onClose, onCreated, notify }) {
               <option value="document.received">document.received</option>
               <option value="document.assigned">document.assigned</option>
               <option value="document.decided">document.decided</option>
+              <option value="document.forwarding">document.forwarding (pārsūtīšana)</option>
               <option value="manual">manual</option>
             </select>
           </div>
@@ -1303,7 +1312,7 @@ function PackagesTab({ notify, user }) {
       )}
 
       {showSync && (
-        <SyncFromProcessGitModal pkg={showSync}
+        <SyncFromProcessGitModal pkg={showSync} processgitUrl={data.processgit_url}
           onClose={() => setShowSync(null)}
           onDone={() => { setShowSync(null); load(); }}
           notify={notify}/>
@@ -1312,9 +1321,9 @@ function PackagesTab({ notify, user }) {
   );
 }
 
-function SyncFromProcessGitModal({ pkg, onClose, onDone, notify }) {
+function SyncFromProcessGitModal({ pkg, processgitUrl, onClose, onDone, notify }) {
   const defaultUrl = pkg.source_url ||
-    "https://processgit.org/AI_Sandbox/iesnieguma-izskatisana/archive/main.zip";
+    `${processgitUrl || "https://processgit.org"}/api/v1/repos/<organizācija>/<repozitorijs>/archive/main.zip`;
   const [url, setUrl] = useState(defaultUrl);
   const [submitting, setSubmitting] = useState(false);
 
@@ -1344,7 +1353,7 @@ function SyncFromProcessGitModal({ pkg, onClose, onDone, notify }) {
         <input value={url} onChange={e => setUrl(e.target.value)}
           className="w-full mt-0.5 px-2 py-1.5 text-sm border border-gray-300 rounded font-mono focus:border-emerald-500 focus:outline-none"/>
         <div className="text-xs text-gray-400 mt-1">
-          ProcessGit archive URL piemērs: <code>https://processgit.org/owner/repo/archive/main.zip</code>
+          ProcessGit archive URL piemērs: <code>{processgitUrl || "https://processgit.org"}/api/v1/repos/owner/repo/archive/main.zip</code>
         </div>
         <div className="flex justify-end gap-2 mt-5">
           <button onClick={onClose} className="px-3 py-1.5 text-sm text-gray-600 hover:text-gray-800">Atcelt</button>
@@ -1354,6 +1363,95 @@ function SyncFromProcessGitModal({ pkg, onClose, onDone, notify }) {
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+
+// ═══════════════════════════════════════════════════════════════
+// Learning — reviewer corrections kept as precedents
+// ═══════════════════════════════════════════════════════════════
+
+function LearningTab({ notify }) {
+  const [rows, setRows] = useState(null);
+  const [rules, setRules] = useState(null);
+  const load = useCallback(async () => {
+    try {
+      const [p, r] = await Promise.all([uapfApi("/uapf/precedents"), uapfApi("/uapf/learning/rules")]);
+      setRows(p); setRules(r.noteikumi || []);
+    } catch (e) { notify?.(e.message, "error"); }
+  }, [notify]);
+  useEffect(() => { load(); }, [load]);
+  const toggle = async (p) => {
+    try {
+      await uapfApi(`/uapf/precedents/${p.id}/active`, { method: "POST", body: JSON.stringify({ active: !p.active }) });
+      load();
+    } catch (e) { notify?.(e.message, "error"); }
+  };
+  if (!rows) return <div className="text-sm text-gray-500">Ielādē…</div>;
+  const KIND = { klasifikacija: "Tēma", marsrutesana: "Nodaļa", prioritate: "Prioritāte" };
+  const PRIO = { parasts: "parasta", augsts: "augsta", steidzams: "steidzama" };
+  const uzLabel = (r) => r.veids === "prioritate" ? (PRIO[r.uz] || r.uz) : r.uz;
+  const STAT = { noteikums: ["Darbojas noteikums", "bg-emerald-100 text-emerald-800"],
+                 veidojas: ["Veidojas", "bg-amber-100 text-amber-800"], paraugs: ["Paraugs klasifikatoram", "bg-gray-100 text-gray-700"] };
+  return (
+    <div className="space-y-3">
+      <h3 className="font-semibold">Noteikumi no labojumiem</h3>
+      <p className="text-sm text-gray-600">
+        Ja darbinieki vairākas reizes vienādi labo vienas tēmas dokumentu nodaļu vai prioritāti, tas kļūst par noteikumu:
+        turpmāk sistēma to piedāvā pati. Tēmas labojumi kalpo kā paraugi līdzīgiem dokumentiem.
+      </p>
+      {rules && rules.length === 0 && <div className="text-sm text-gray-500">Noteikumu un labojumu vēl nav.</div>}
+      {rules && rules.length > 0 && (
+        <table className="w-full text-sm border bg-white">
+          <thead className="bg-gray-50 text-xs uppercase text-gray-500">
+            <tr><th className="p-2 text-left">Statuss</th><th className="p-2 text-left">Ko maina</th><th className="p-2 text-left">Tēma</th>
+              <th className="p-2 text-left">Uz</th><th className="p-2 text-left">Labojumi</th><th className="p-2 text-left">Pēdējais labojums</th></tr>
+          </thead>
+          <tbody>
+            {rules.map((r, i) => (
+              <tr key={i} className="border-t align-top">
+                <td className="p-2"><span className={`text-xs px-2 py-0.5 rounded ${STAT[r.statuss][1]}`}>{STAT[r.statuss][0]}</span></td>
+                <td className="p-2">{KIND[r.veids] || r.veids}</td>
+                <td className="p-2 font-mono text-xs">{r.kods || "—"}</td>
+                <td className="p-2 font-mono text-xs">{uzLabel(r)}</td>
+                <td className="p-2 tabular-nums">{r.veids === "klasifikacija" ? `${r.skaits} (piemērots ${r.piemerots}×)` : `${r.skaits} no ${r.slieksnis}`}</td>
+                <td className="p-2 text-xs">{(r.pedejais || "").slice(0, 10)} · {r.kas}<div className="text-gray-600">{r.kapec}</div></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <h3 className="font-semibold pt-2">Visi labojumi</h3>
+      <p className="text-sm text-gray-600">
+        Katrs darbinieka labojums ir precedents. Klasifikators saņem līdzīgākos precedentus kopā ar jaunu dokumentu;
+        gandrīz identiskam dokumentam precedentu piemēro uzreiz. Nepareizu labojumu var izslēgt.
+        Labojumi paliek šajā DVS; centrālajā reģistrā tie netiek sūtīti.
+      </p>
+      {rows.length === 0 && <div className="text-sm text-gray-500">Labojumu vēl nav.</div>}
+      {rows.length > 0 && (
+        <table className="w-full text-sm border bg-white">
+          <thead className="bg-gray-50 text-xs uppercase text-gray-500">
+            <tr><th className="p-2 text-left">Nr.</th><th className="p-2 text-left">Dokuments</th><th className="p-2 text-left">Veids</th>
+              <th className="p-2 text-left">Sistēma ieteica</th><th className="p-2 text-left">Pareizi</th><th className="p-2 text-left">Kāpēc</th>
+              <th className="p-2 text-left">Piemērots</th><th className="p-2"></th></tr>
+          </thead>
+          <tbody>
+            {rows.map((p) => (
+              <tr key={p.id} className={`border-t align-top ${p.active ? "" : "opacity-50"}`}>
+                <td className="p-2 font-mono">{p.id}</td>
+                <td className="p-2">{p.registration_number || p.document_id}<div className="text-xs text-gray-400">{(p.created_at || "").slice(0, 10)} · {p.reviewer}</div></td>
+                <td className="p-2">{KIND[p.kind] || p.kind}</td>
+                <td className="p-2 font-mono text-xs">{p.predicted?.kods || p.predicted?.kategorija || "—"}<br />{p.kind === "prioritate" ? (PRIO[p.predicted?.priority] || p.predicted?.priority || "") : (p.predicted?.vieniba || "")}</td>
+                <td className="p-2 font-mono text-xs">{p.kind === "prioritate" ? (PRIO[p.corrected?.priority] || p.corrected?.priority) : <>{p.corrected?.kods || "—"}<br />{p.corrected?.vieniba || "pēc tēmas"}</>}</td>
+                <td className="p-2 text-xs">{p.reason}<details className="mt-1"><summary className="text-gray-400 cursor-pointer">teksts</summary><div className="whitespace-pre-wrap text-gray-600">{p.excerpt}</div></details></td>
+                <td className="p-2 text-center">{p.applied_count}×</td>
+                <td className="p-2"><button onClick={() => toggle(p)} className="text-xs px-2 py-1 rounded border">{p.active ? "Izslēgt" : "Ieslēgt"}</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </div>
   );
 }

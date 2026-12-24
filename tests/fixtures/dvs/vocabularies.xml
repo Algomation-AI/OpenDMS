@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<dvs:vocabularies xmlns:dvs="urn:dvs:classification:2026">
+  <dvs:departments>
+    <dvs:department id="LN"><dvs:name>Lietvedības nodaļa</dvs:name></dvs:department>
+    <dvs:department id="PD"><dvs:name>Projektu departaments</dvs:name></dvs:department>
+  </dvs:departments>
+</dvs:vocabularies>

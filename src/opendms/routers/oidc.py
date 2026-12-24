@@ -32,7 +32,7 @@ from opendms.middleware.auth import create_token, hash_password
 
 router = APIRouter(prefix="/api/auth/oidc", tags=["Auth"])
 
-ROLES = ("superadmin", "admin", "operator", "viewer")
+ROLES = ("superadmin", "admin", "operator", "viewer", "satura_admin")
 
 
 def _env(name: str, default: str = "") -> str:

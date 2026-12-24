@@ -171,6 +171,16 @@ async def get_branding():
     result.setdefault("brand_name", s.brand_name)
     result.setdefault("brand_logo_url", s.brand_logo_url)
     result.setdefault("brand_primary_color", s.brand_primary_color)
+    # The document analysis tab is named by the institution's process package
+    # (resources/uzvednes/dokumenta-analize.md, "nosaukums:"), e.g. "Dokumenta analīze".
+    try:
+        import asyncio
+        from opendms import legal_analysis as la
+        if not la.CONFIG:
+            await asyncio.wait_for(la._prompts(), 10)
+        result["analysis_label"] = la.CONFIG.get("nosaukums") or "Juridiskā analīze"
+    except Exception:
+        result["analysis_label"] = "Juridiskā analīze"
     return result
 
 

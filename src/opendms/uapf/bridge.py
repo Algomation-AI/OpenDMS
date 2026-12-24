@@ -21,7 +21,9 @@ from opendms.uapf.triggers import find_matching_triggers
 logger = logging.getLogger(__name__)
 
 
-async def on_document_event(event_type: str, doc_id: int) -> None:
+async def on_document_event(event_type: str, doc_id: int,
+                            exclude_package: Optional[str] = None,
+                            source_package: Optional[str] = None) -> None:
     """
     Hook called after a document lifecycle transition succeeds.
 
@@ -52,7 +54,13 @@ async def on_document_event(event_type: str, doc_id: int) -> None:
         except Exception:
             document["metadata"] = {}
 
+    # The process that just finished, so a trigger can say "after package X"
+    # (match_condition {"source_package": "..."}).
+    document["source_package"] = source_package
     triggers = await find_matching_triggers(event_type, document)
+    # A process finishing must not re-start itself (e.g. approval → decided).
+    if exclude_package:
+        triggers = [t for t in triggers if t["package_id"] != exclude_package]
     if not triggers:
         return
 
@@ -68,7 +76,53 @@ async def on_document_event(event_type: str, doc_id: int) -> None:
         asyncio.create_task(_dispatch_trigger(trigger, document))
 
 
+async def abort_open_sessions(document_id: int, package_id: str, reason: str) -> int:
+    """Close a document's earlier runs of one package that still wait (e.g. before routing it again).
+    The engine may no longer hold an old session (restart); the record is closed either way."""
+    from opendms.database import get_pool
+    s = get_settings()
+    client = UapfClient(s.uapf_engine_url, s.uapf_engine_auth_token)
+    pool = await get_pool()
+    async with pool.acquire() as c:
+        rows = await c.fetch("""SELECT session_id FROM uapf_sessions
+                                 WHERE document_id=$1 AND package_id=$2 AND state IN ('suspended','running')""",
+                             int(document_id), package_id)
+    n = 0
+    for r in rows:
+        try:
+            await client.abort_session(r["session_id"], reason)
+        except Exception as e:
+            logger.warning("abort %s: %s", r["session_id"], e)
+        async with pool.acquire() as c:
+            await c.execute("""UPDATE uapf_sessions SET state='aborted', error_message=$2, completed_at=NOW()
+                                WHERE session_id=$1""", r["session_id"], reason[:200])
+        n += 1
+    return n
+
+
+# Queue per process package: a batch of documents must not start every AI-heavy process at once
+# (they all wait for the same LLM gateway and time out). Waiting runs show as "Rindā".
+_SEMS: dict[str, "asyncio.Semaphore"] = {}
+
+
+def _sem(package_id: str) -> "asyncio.Semaphore":
+    import os as _os
+    if package_id not in _SEMS:
+        _SEMS[package_id] = asyncio.Semaphore(max(1, int(_os.environ.get("OPENDMS_PROCESS_CONCURRENCY", "4"))))
+    return _SEMS[package_id]
+
+
 async def _dispatch_trigger(trigger: dict, document: dict) -> None:
+    """Invoke uapf-engine for one trigger, at most OPENDMS_PROCESS_CONCURRENCY per package at a time."""
+    from opendms.uapf import runs as _runs
+    sem = _sem(trigger["package_id"])
+    if sem.locked():
+        await _runs.queue([document["id"]], trigger["package_id"], trigger.get("name"), "process", None)
+    async with sem:
+        await _dispatch_trigger_now(trigger, document)
+
+
+async def _dispatch_trigger_now(trigger: dict, document: dict) -> None:
     """Invoke uapf-engine for one trigger. Persists session record + errors."""
     s = get_settings()
     client = UapfClient(s.uapf_engine_url, s.uapf_engine_auth_token)
@@ -79,7 +133,18 @@ async def _dispatch_trigger(trigger: dict, document: dict) -> None:
         "title": document.get("title"),
         "registrationNumber": document.get("registration_number"),
     }
+    # Chaining: a process started after another one gets that one's decisions
+    # (e.g. P2 response draft starts from the approved P1 outcome/topic).
+    prev = (document.get("metadata") or {}).get("uapf_result") or {}
+    from opendms.uapf.handlers import PROCESS_RESULT_KEYS
+    for k in PROCESS_RESULT_KEYS:
+        if prev.get(k) is not None and k not in ("decision", "comment"):
+            input_payload.setdefault(k, prev[k])
 
+    from opendms.uapf import runs as _runs
+    run_id = await _runs.start(document["id"], trigger["package_id"], trigger.get("name"))
+    if run_id:
+        input_payload["procesaGaita"] = run_id      # lets capability calls bind the engine session to this run
     session_id = None
     state = "starting"
     output = None
@@ -107,6 +172,8 @@ async def _dispatch_trigger(trigger: dict, document: dict) -> None:
             "UAPF start-session failed for trigger %s on doc %s",
             trigger["name"], document["id"],
         )
+
+    await _runs.finish(run_id, session_id, state, error, document["id"])
 
     # Persist whatever we know about the session
     pool = await get_pool()

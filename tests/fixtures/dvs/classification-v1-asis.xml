@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<dvs:classification xmlns:dvs="urn:dvs:classification:2026" version="1.0.0" variant="example" xmlns:dvs="urn:dvs:classification:2026">
+  <!-- Invented example, not the filing plan of any institution. -->
+  <dvs:domains>
+    <dvs:domain code="P">
+      <dvs:name>Pārvalde</dvs:name>
+      <dvs:group code="P-1">
+        <dvs:name>Iestādes vadība</dvs:name>
+        <dvs:group code="P-1-13">
+          <dvs:name>Sarakste</dvs:name>
+          <dvs:category code="P-1-13-1">
+            <dvs:name>Sarakste ar iestādēm pamatdarbības jautājumos</dvs:name>
+            <dvs:retention original="Pastāvīgi"><dvs:permanent /></dvs:retention>
+            <dvs:departmentRef>LN</dvs:departmentRef>
+          </dvs:category>
+        </dvs:group>
+      </dvs:group>
+    </dvs:domain>
+    <dvs:domain code="A">
+      <dvs:name>Atbalsta programmas</dvs:name>
+      <dvs:group code="A-1">
+        <dvs:name>Projektu finansēšana</dvs:name>
+        <dvs:category code="A-1-6">
+          <dvs:name>Līdzfinansējuma piešķiršana projektu partneriem</dvs:name>
+          <dvs:retention original="2034-12-31 00:00:00"><dvs:fixedDate>2034-12-31</dvs:fixedDate></dvs:retention>
+          <dvs:departmentRef>PD</dvs:departmentRef>
+        </dvs:category>
+      </dvs:group>
+    </dvs:domain>
+  </dvs:domains>
+</dvs:classification>

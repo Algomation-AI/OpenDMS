@@ -22,6 +22,20 @@ PROVIDER = os.getenv("OPENDMS_LLM_PROVIDER", "anthropic")
 API_KEY = os.getenv("OPENDMS_LLM_API_KEY", "")
 BASE_URL = os.getenv("OPENDMS_LLM_BASE_URL", "")
 MODEL = os.getenv("OPENDMS_LLM_MODEL", "")
+# Kopīgs ierobežojums: cik modeļa pieprasījumu vienlaikus. Partijas ievade palaiž daudzus procesus uzreiz;
+# bez ierobežojuma vārtejai un modelim veidojas rinda, atbildes nāk pēc minūtēm, un klients jau ir atteicies.
+MAX_CONCURRENT = int(os.getenv("OPENDMS_LLM_MAX_CONCURRENT", "4"))
+MIN_TIMEOUT = float(os.getenv("OPENDMS_LLM_MIN_TIMEOUT", "150"))
+RETRIES = int(os.getenv("OPENDMS_LLM_RETRIES", "2"))
+_SEM = None
+
+
+def _sem():
+    import asyncio
+    global _SEM
+    if _SEM is None:
+        _SEM = asyncio.Semaphore(MAX_CONCURRENT)
+    return _SEM
 
 _DEFAULTS = {
     "anthropic": {"base_url": "https://api.anthropic.com", "model": "claude-sonnet-4-20250514"},
@@ -39,11 +53,34 @@ def _cfg():
     return {"provider": PROVIDER, "api_key": API_KEY, "base_url": BASE_URL or d["base_url"], "model": MODEL or d["model"]}
 
 
-async def _complete(system: str, user_msg: str, temperature=0.2, max_tokens=1500) -> Optional[str]:
+async def _complete(system: str, user_msg: str, temperature=0.2, max_tokens=1500,
+                    timeout: float = 60.0, model: Optional[str] = None) -> Optional[str]:
+    """Modeļa izsaukums ar kopīgu vienlaicīguma ierobežojumu un atkārtojumiem pārslodzes gadījumā.
+    `model` — cits modelis tajā pašā vārtejā (piem. juridiskajai analīzei), citādi noklusējuma."""
+    import asyncio
     cfg = _cfg()
+    if model:
+        cfg = {**cfg, "model": model}
     if not cfg["api_key"] and cfg["provider"] != "ollama":
         return None
-    try:
+    timeout = max(float(timeout), MIN_TIMEOUT)
+    for attempt in range(RETRIES + 1):
+        try:
+            async with _sem():
+                return await _complete_once(cfg, system, user_msg, temperature, max_tokens, timeout)
+        except Exception as e:
+            code = getattr(getattr(e, "response", None), "status_code", None)
+            transient = isinstance(e, httpx.TimeoutException) or code in (429, 500, 502, 503, 504)
+            logger.error("LLM error (%s%s, attempt %d/%d): %s", type(e).__name__, f" {code}" if code else "",
+                         attempt + 1, RETRIES + 1, str(e)[:200])
+            if not transient or attempt == RETRIES:
+                return None
+            await asyncio.sleep(10 if attempt == 0 else 30)
+    return None
+
+
+async def _complete_once(cfg: dict, system: str, user_msg: str, temperature, max_tokens, timeout) -> Optional[str]:
+    if True:
         if cfg["provider"] == "anthropic":
             headers = {
                 "x-api-key": cfg["api_key"], "anthropic-version": "2023-06-01",
@@ -51,7 +88,7 @@ async def _complete(system: str, user_msg: str, temperature=0.2, max_tokens=1500
             }
             payload = {"model": cfg["model"], "max_tokens": max_tokens,
                        "system": system, "messages": [{"role": "user", "content": user_msg}]}
-            async with httpx.AsyncClient(timeout=60.0) as c:
+            async with httpx.AsyncClient(timeout=timeout) as c:
                 # Newer models (claude-sonnet-5 and later) reject `temperature`
                 # outright: "temperature is deprecated for this model", HTTP 400.
                 # Send it, and drop it on that specific complaint rather than
@@ -77,7 +114,7 @@ async def _complete(system: str, user_msg: str, temperature=0.2, max_tokens=1500
             headers = {"content-type": "application/json"}
             if cfg["api_key"]:
                 headers["authorization"] = f"Bearer {cfg['api_key']}"
-            async with httpx.AsyncClient(timeout=60.0) as c:
+            async with httpx.AsyncClient(timeout=timeout) as c:
                 r = await c.post(url, headers=headers, json={
                     "model": cfg["model"], "temperature": temperature, "max_tokens": max_tokens,
                     "messages": [{"role": "system", "content": system}, {"role": "user", "content": user_msg}],
@@ -85,13 +122,22 @@ async def _complete(system: str, user_msg: str, temperature=0.2, max_tokens=1500
                 r.raise_for_status()
                 data = r.json()
                 return data.get("message", {}).get("content") or data.get("choices", [{}])[0].get("message", {}).get("content")
-    except Exception as e:
-        logger.error("LLM error: %s", e)
-        return None
 
 
-async def _complete_json(system: str, user_msg: str) -> Optional[dict]:
-    raw = await _complete(system, user_msg, temperature=0.1)
+async def _complete_json(system: str, user_msg: str, max_tokens: int = 1500,
+                         timeout: float = 60.0, model: Optional[str] = None) -> Optional[dict]:
+    import time as _time
+    from opendms.uapf import trace as _trace
+    t0 = _time.monotonic()
+    raw = await _complete(system, user_msg, temperature=0.1, max_tokens=max_tokens, timeout=timeout, model=model)
+    parsed = _parse_json_answer(raw) if raw else None
+    await _trace.record_llm(model=model or _cfg().get("model") or "", system=system, user=user_msg, raw=raw, parsed=parsed,
+                            ms=int((_time.monotonic() - t0) * 1000),
+                            error=None if raw else "modelis neatbildēja (kļūda vai noildze)")
+    return parsed
+
+
+def _parse_json_answer(raw: str) -> Optional[dict]:
     if not raw:
         return None
     text = raw.strip()
@@ -102,7 +148,33 @@ async def _complete_json(system: str, user_msg: str) -> Optional[dict]:
     try:
         return json.loads(text.strip())
     except Exception:
+        # some models add a sentence around the object
+        a, b = text.find("{"), text.rfind("}")
+        if a >= 0 and b > a:
+            try:
+                return json.loads(text[a:b + 1])
+            except Exception:
+                pass
+            # models sometimes quote a title inside a value ("… projektam "Nosaukums".") — escape such inner quotes
+            try:
+                return json.loads(_escape_inner_quotes(text[a:b + 1]))
+            except Exception:
+                pass
         return None
+
+
+_VALUE_LINE = re.compile(r'^(\s*"[^"\n]+"\s*:\s*")(.*)("\s*,?\s*)$')
+
+
+def _escape_inner_quotes(text: str) -> str:
+    out = []
+    for line in text.split("\n"):
+        m = _VALUE_LINE.match(line)
+        if m and '"' in m.group(2).replace('\\"', ""):
+            body = re.sub(r'(?<!\\)"', '\\"', m.group(2))
+            line = m.group(1) + body + m.group(3)
+        out.append(line)
+    return "\n".join(out)
 
 
 # ═══════════════════════════════════════════
@@ -235,7 +307,8 @@ Respond ONLY with JSON:
 
     # Truncate very long texts
     if len(text) > 10000:
-        text = text[:10000] + "\n\n[... truncated ...]"
+        from opendms.text_extract import fit
+        text = fit(text, 10000)
 
     result = await _complete_json(system, text)
     if result:
@@ -545,7 +618,8 @@ async def generate_semantic_metadata(
         return None
 
     start = _time.time()
-    text = document_text[:15000]
+    from opendms.text_extract import fit
+    text = fit(document_text, 15000)
 
     route = "CENTRAL"
     anonymized = False

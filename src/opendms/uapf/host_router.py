@@ -86,6 +86,7 @@ async def dispatch_capability(
         "input": body.get("input"),
         "guardrails": body.get("guardrails"),
         "schema_ref": body.get("schemaRef"),
+        "target": body.get("target") or {},   # executor from the package's mappings.yaml
     }
 
     logger.info(
@@ -93,6 +94,13 @@ async def dispatch_capability(
         namespace, operation, ctx["session_id"], ctx["step_id"],
     )
 
+    if isinstance(ctx.get("input"), dict) and ctx["input"].get("procesaGaita") and ctx.get("session_id"):
+        from opendms.uapf import runs as _runs
+        await _runs.bind(ctx["input"]["procesaGaita"], ctx["session_id"])
+
+    from opendms.uapf import trace as _trace
+    _tok = _trace.begin((ctx.get("input") or {}).get("documentId") if isinstance(ctx.get("input"), dict) else None,
+                        ctx.get("session_id"), ctx.get("step_id"), f"{namespace}.{operation}")
     try:
         result = await handler(ctx)
     except (ValueError, LookupError) as e:
@@ -103,6 +111,7 @@ async def dispatch_capability(
             detail=str(e),
         )
     except Exception as e:
+        _trace.end(_tok)
         logger.exception("UAPF capability handler failed: %s.%s", namespace, operation)
         return _problem(
             status=500,
@@ -146,6 +155,8 @@ async def receive_audit_event(request: Request):
             if "session.created" in etype:
                 live_runs.bind_session(str(session_id), str(package_id or ""))
             live_runs.push(str(session_id), event)
+            from opendms.uapf import runs as _runs
+            await _runs.event(str(session_id), etype, data if isinstance(data, dict) else {})
         corr = data.get("correlationId") if isinstance(data, dict) else None
         if corr:
             live_runs.push(str(corr), event)

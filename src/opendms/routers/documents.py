@@ -7,7 +7,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, 
 from pydantic import BaseModel
 from opendms.database import get_pool
 from opendms.middleware.auth import get_current_user, require_role
-from opendms.storage import get_storage, generate_storage_key
+
+# Lifecycle actions by hand (send, assign, decide, archive) belong to the System:
+# everyday work moves documents through process steps in the Agent (concept
+# 'Sistēma un Aģents'), so only administrators may force a transition here.
+_SYSTEM_ADMIN = require_role("admin", "superadmin")
+from opendms.storage import get_storage, layout
 from opendms.config import get_settings
 from opendms import sdk_client
 from opendms.audit import log_integration_event, summarize_payload
@@ -25,6 +30,11 @@ class DocumentCreate(BaseModel):
     semantic_summary: Optional[dict[str, Any]] = None
     sensitivity_control: Optional[dict[str, Any]] = None
     ai_summary_status: Optional[str] = None
+    # An existing register document (a document received from another institution
+    # keeps its register identity; this DVS becomes its holder instead of creating a new one).
+    register_did: Optional[str] = None
+    # Arhivēšana P2: lieta no spēkā esošās klasifikācijas shēmas (obligāta, ja P2 ieslēgts)
+    case_id: Optional[int] = None
 
 
 class DocumentSend(BaseModel):
@@ -155,46 +165,10 @@ def _sanitize_for_registry(semantic_summary: Optional[dict], sensitivity_control
 
 
 def _extract_text(file_data: bytes, mime_type: str, filename: str) -> str:
-    """Extract text from file bytes. Simple extraction for common formats."""
-    try:
-        if mime_type in ("text/plain", "text/csv", "text/html"):
-            return file_data.decode("utf-8", errors="replace")[:20000]
-        if "pdf" in mime_type or filename.lower().endswith(".pdf"):
-            try:
-                import subprocess
-                import tempfile
-                import os
-                with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as f:
-                    f.write(file_data)
-                    tmp = f.name
-                result = subprocess.run(
-                    ["pdftotext", "-enc", "UTF-8", tmp, "-"],
-                    capture_output=True, text=True, timeout=30)
-                os.unlink(tmp)
-                if result.returncode == 0:
-                    return result.stdout[:20000]
-            except Exception:
-                pass
-        if "wordprocessingml" in mime_type or filename.lower().endswith(".docx"):
-            try:
-                import subprocess
-                import tempfile
-                import os
-                with tempfile.NamedTemporaryFile(suffix=".docx", delete=False) as f:
-                    f.write(file_data)
-                    tmp = f.name
-                result = subprocess.run(
-                    ["pandoc", "--to=plain", tmp],
-                    capture_output=True, text=True, timeout=30)
-                os.unlink(tmp)
-                if result.returncode == 0:
-                    return result.stdout[:20000]
-            except Exception:
-                pass
-    except Exception:
-        pass
-    return ""
-
+    """Full text of an uploaded file (PDF, DOCX, ODT, DOC, RTF, text, HTML).
+    See opendms.text_extract; callers that feed a model use text_extract.fit()."""
+    from opendms.text_extract import extract_text
+    return extract_text(file_data, mime_type, filename)
 
 # ── List / Search ──
 
@@ -204,6 +178,7 @@ async def list_documents(
     register_id: Optional[int] = None, classification_id: Optional[int] = None,
     search: Optional[str] = None, assigned_to: Optional[int] = None,
     page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
+    testa: Optional[str] = None, skrejiens: Optional[int] = None,
     user=Depends(get_current_user),
 ):
     default_org = await get_default_org_required()
@@ -217,14 +192,27 @@ async def list_documents(
             if val is not None:
                 wheres.append(f"{field} = ${idx}"); params.append(val); idx += 1
         if search:
-            wheres.append(f"(d.title ILIKE ${idx} OR d.registration_number ILIKE ${idx})"); params.append(f"%{search}%"); idx += 1
+            wheres.append(f"(d.title ILIKE ${idx} OR d.registration_number ILIKE ${idx} OR d.doc_uid ILIKE ${idx} OR d.doc_did ILIKE ${idx})"); params.append(f"%{search}%"); idx += 1
+        # testu kampaņu dokumenti: pēc noklusējuma paslēpti (meklējot pēc numura — atrodami)
+        if skrejiens is not None:
+            wheres.append(f"(d.metadata->'ievade'->'testaKopa'->>'skrejiens')::bigint = ${idx}"); params.append(skrejiens); idx += 1
+        elif testa == "tikai":
+            wheres.append("(d.metadata->'ievade' ? 'testaKopa')")
+        elif testa != "visi" and not search:
+            wheres.append("NOT (d.metadata->'ievade' ? 'testaKopa')")
 
         where = " AND ".join(wheres)
         total = await conn.fetchval(f"SELECT COUNT(*) FROM documents d WHERE {where}", *params)
         rows = await conn.fetch(
             f"""SELECT d.*, o.name as org_name, r.name as register_name, c.name as classification_name,
-                       u.full_name as assigned_name, cr.full_name as creator_name
+                       u.full_name as assigned_name, cr.full_name as creator_name,
+                       (SELECT COUNT(*) FROM document_files f WHERE f.document_id = d.id) AS file_count,
+                       (SELECT f.mime_type FROM document_files f WHERE f.document_id = d.id
+                         ORDER BY f.is_primary DESC, f.id LIMIT 1) AS primary_mime,
+                       (SELECT COUNT(*) FROM document_events e WHERE e.document_id = d.id) AS event_count,
+                       sc.case_index AS case_index, sc.case_year AS case_year, sc.case_name AS case_name
                 FROM documents d
+                LEFT JOIN standard_cases sc ON sc.id = d.case_id
                 LEFT JOIN organizations o ON d.org_id = o.id
                 LEFT JOIN registers r ON d.register_id = r.id
                 LEFT JOIN classifications c ON d.classification_id = c.id
@@ -253,8 +241,13 @@ async def create_document(req: DocumentCreate, user=Depends(get_current_user)):
     async with pool.acquire() as conn:
         default_org = await get_default_org_required()
         org_id = default_org["id"]
-        count = await conn.fetchval("SELECT COUNT(*) FROM documents WHERE org_id = $1", org_id)
-        reg_num = f"{org_id}-{count + 1:05d}"
+        from opendms.archive import cases as _cases, registration as _reg
+        try:
+            await _reg.require_case_for_new(conn, org_id, req.case_id)
+        except _cases.CaseError as e:
+            raise HTTPException(400, str(e))
+        from opendms import vocab
+        reg_num = await vocab.next_number(conn, org_id, req.register_id)   # format from ProcessGit (numurs.json)
 
         await log_integration_event(
             trace_id=trace_id,
@@ -278,7 +271,9 @@ async def create_document(req: DocumentCreate, user=Depends(get_current_user)):
         reg_summary, reg_sensitivity = _sanitize_for_registry(
             req.semantic_summary, req.sensitivity_control
         )
-        if s.sdk_enabled:
+        if req.register_did:
+            doc_did = req.register_did
+        elif s.sdk_enabled:
             sdk_result = await sdk_client.create_document(
                 title=req.title,
                 classification=req.metadata.get("classification", ""),
@@ -326,8 +321,8 @@ async def create_document(req: DocumentCreate, user=Depends(get_current_user)):
 
         await conn.execute(
             "INSERT INTO document_events (document_id, event_type, actor_id, vc_submitted, details) VALUES ($1,$2,$3,$4,$5)",
-            row["id"], "DocumentCreated", user["id"], doc_did is not None,
-            json.dumps({"registration_number": reg_num, "sdk_did": doc_did, "sdk_error": sdk_error, "semanticSummary": semantic_summary, "sensitivityControl": sensitivity_control, "aiSummaryStatus": ai_summary_status}))
+            row["id"], "DocumentCreated", user["id"], doc_did is not None and not req.register_did,
+            json.dumps({"registration_number": reg_num, "sdk_did": doc_did, "sdk_error": sdk_error, "registraDokumentsSanemts": bool(req.register_did), "semanticSummary": semantic_summary, "sensitivityControl": sensitivity_control, "aiSummaryStatus": ai_summary_status}))
 
     await log_integration_event(
         trace_id=trace_id,
@@ -348,6 +343,13 @@ async def create_document(req: DocumentCreate, user=Depends(get_current_user)):
         error_message=None if sdk_result else "SDK document creation unavailable",
     )
 
+
+    if req.case_id:
+        try:
+            await _reg.prepare(dict(default_org), row["id"], user.get("email"), user.get("id"), case_pk=req.case_id)
+        except Exception as _arh_err:
+            import logging
+            logging.getLogger(__name__).warning("Arhivēšana P2 pēc izveides: %s", _arh_err)
 
     # UAPF Integration Protocol hook: fire any process_triggers that match
     # DocumentCreated. Non-blocking; failure must not break create.
@@ -381,13 +383,13 @@ async def upload_file(doc_id: int, file: UploadFile = File(...), user=Depends(ge
 
     storage = get_storage()
     content = await file.read()
-    key = generate_storage_key(doc["org_id"] or 0, file.filename)
+    key, fname = await layout.file_key(storage, doc_id, doc["doc_uid"], file.filename, content)
     await storage.put(key, content, file.content_type or "")
 
     async with pool.acquire() as conn:
         await conn.execute(
             "UPDATE documents SET storage_key=$1, storage_backend=$2, file_name=$3, file_size=$4, mime_type=$5 WHERE id=$6",
-            key, get_settings().storage_backend, file.filename, len(content), file.content_type, doc_id)
+            key, get_settings().storage_backend, fname, len(content), file.content_type, doc_id)
 
     # UAPF: the document now has a file and is processable. Fire the
     # 'document.received' lifecycle event so matching process_triggers run.
@@ -399,7 +401,7 @@ async def upload_file(doc_id: int, file: UploadFile = File(...), user=Depends(ge
         except Exception as _uapf_err:
             logging.getLogger(__name__).warning("UAPF bridge error on upload: %s", _uapf_err)
 
-    return {"status": "uploaded", "key": key, "size": len(content), "filename": file.filename}
+    return {"status": "uploaded", "key": key, "size": len(content), "filename": fname}
 
 
 @router.get("/{doc_id}/download")
@@ -445,14 +447,14 @@ async def add_file(doc_id: int, file: UploadFile = File(...), user=Depends(get_c
     pool = await get_pool()
     async with pool.acquire() as conn:
         doc = await conn.fetchrow(
-            "SELECT id, org_id FROM documents WHERE id = $1 AND org_id = $2",
+            "SELECT id, org_id, doc_uid FROM documents WHERE id = $1 AND org_id = $2",
             doc_id, default_org["id"])
         if not doc:
             raise HTTPException(404, "Document not found")
 
     content = await file.read()
-    key = generate_storage_key(doc["org_id"], file.filename)
     storage = get_storage()
+    key, fname = await layout.file_key(storage, doc_id, doc["doc_uid"], file.filename, content)
     await storage.put(key, content, file.content_type or "")
 
     import hashlib as _hl
@@ -469,7 +471,7 @@ async def add_file(doc_id: int, file: UploadFile = File(...), user=Depends(get_c
                 storage_backend, checksum_sha256, is_primary, uploaded_by)
                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
                RETURNING id, file_uid, file_name, mime_type, file_size, is_primary, created_at""",
-            doc_id, file.filename, file.content_type, len(content),
+            doc_id, fname, file.content_type, len(content),
             key, get_settings().storage_backend, checksum, is_primary, user["id"])
 
     # UAPF: first file attached — the document is processable. Fire the
@@ -552,7 +554,7 @@ async def generate_metadata_preview(
     if not document_text:
         raise HTTPException(
             400,
-            "Could not extract text from file. Supported formats: PDF, DOCX, TXT, CSV, HTML.",
+            "Could not extract text from file. Supported formats: PDF, DOCX, ODT, DOC, RTF, TXT, CSV, HTML.",
         )
 
     title = parsed_metadata.get("title", file.filename or "")
@@ -697,6 +699,68 @@ async def generate_metadata(doc_id: int, correlation_id: str = "", user=Depends(
         "aiModelVersion": processing.get("model"),
         "validationErrors": result.get("_pii_errors", []),
     }
+
+
+@router.get("/{doc_id}/package")
+async def download_standard_package(doc_id: int, user=Depends(get_current_user)):
+    """Download the document package of the Dokumentu metadatu standarts v2.0
+    (metadati.xml, aprite.xml, datnes/, SHA256SUMS) as a ZIP. The package
+    is produced by a UAPF process through the package.build capability."""
+    from fastapi.responses import Response
+    from opendms.standard.service import package_zip
+
+    default_org = await get_default_org_required()
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        owned = await conn.fetchval(
+            "SELECT 1 FROM documents WHERE id = $1 AND org_id = $2", doc_id, default_org["id"])
+    if not owned:
+        raise HTTPException(404, "Document not found")
+    try:
+        name, data = await package_zip(doc_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    return Response(content=data, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+async def _require_owned(doc_id: int) -> None:
+    default_org = await get_default_org_required()
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        owned = await conn.fetchval(
+            "SELECT 1 FROM documents WHERE id = $1 AND org_id = $2", doc_id, default_org["id"])
+    if not owned:
+        raise HTTPException(404, "Document not found")
+
+
+@router.get("/{doc_id}/package/files")
+async def list_standard_package_files(doc_id: int, user=Depends(get_current_user)):
+    """Files of the document package: path, size, SHA-256, media type."""
+    from opendms.standard.service import package_files
+    await _require_owned(doc_id)
+    try:
+        return await package_files(doc_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+
+
+@router.get("/{doc_id}/package/files/{path:path}")
+async def get_standard_package_file(doc_id: int, path: str, download: bool = False,
+                                    user=Depends(get_current_user)):
+    """One file of the document package (metadati.xml, aprite.xml, datnes/…, SHA256SUMS)."""
+    from fastapi.responses import Response
+    from opendms.standard.service import package_file
+    await _require_owned(doc_id)
+    try:
+        data, media = await package_file(doc_id, path)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    name = path.rsplit("/", 1)[-1]
+    disp = "attachment" if download else "inline"
+    from urllib.parse import quote
+    return Response(content=data, media_type=media,
+                    headers={"Content-Disposition": f"{disp}; filename*=UTF-8''{quote(name)}"})
 
 
 @router.get("/{doc_id}/export-metadata")
@@ -897,6 +961,13 @@ async def get_document(doc_id: int, user=Depends(get_current_user)):
     result["sensitivity_control"] = _decode_jsonb(result.get("sensitivity_control"))
     result["events"] = [dict(e) for e in events]
     result["files"] = [dict(f) for f in files]
+    # Standarta statuss (tas pats, kas aprite.xml pēdējā StatusaMaina); doc.status paliek DVS darbībām
+    try:
+        from opendms.standard.package import standard_events
+        st = [e["status_to"] for e in standard_events(result["events"]) if e.get("status_to")]
+        result["aprites_statuss"] = st[-1] if st else None
+    except Exception:
+        result["aprites_statuss"] = None
     return result
 
 
@@ -1056,7 +1127,7 @@ async def _transition(doc_id: int, event_type: str, new_status: str, user: dict,
 
 
 @router.post("/{doc_id}/send")
-async def send_document(doc_id: int, req: DocumentSend, user=Depends(get_current_user)):
+async def send_document(doc_id: int, req: DocumentSend, user=Depends(_SYSTEM_ADMIN)):
     return await _transition(doc_id, "DocumentSent", "sent", user,
         sdk_client.send_document, {"recipient_did": req.recipient_org_did, "method": req.delivery_method},
         {"recipient": req.recipient_org_did, "method": req.delivery_method}, action_name="opendms.doc.send")
@@ -1070,7 +1141,7 @@ async def receive_document(doc_id: int, req: DocumentReceive, user=Depends(get_c
 
 
 @router.post("/{doc_id}/assign")
-async def assign_document(doc_id: int, req: DocumentAssign, user=Depends(get_current_user)):
+async def assign_document(doc_id: int, req: DocumentAssign, user=Depends(_SYSTEM_ADMIN)):
     pool = await get_pool()
     async with pool.acquire() as conn:
         assignee = await conn.fetchrow("SELECT id, full_name FROM users WHERE id = $1", req.user_id)
@@ -1081,14 +1152,14 @@ async def assign_document(doc_id: int, req: DocumentAssign, user=Depends(get_cur
 
 
 @router.post("/{doc_id}/decide")
-async def decide_document(doc_id: int, req: DocumentDecide, user=Depends(get_current_user)):
+async def decide_document(doc_id: int, req: DocumentDecide, user=Depends(_SYSTEM_ADMIN)):
     return await _transition(doc_id, "DocumentDecided", "decided", user,
         sdk_client.decide_document, {"decision": req.decision, "resolution": req.resolution or ""},
         {"decision": req.decision, "resolution": req.resolution}, action_name="opendms.doc.decide")
 
 
 @router.post("/{doc_id}/archive")
-async def archive_document(doc_id: int, archive_reference: Optional[str] = None, user=Depends(get_current_user)):
+async def archive_document(doc_id: int, archive_reference: Optional[str] = None, user=Depends(_SYSTEM_ADMIN)):
     return await _transition(doc_id, "DocumentArchived", "archived", user,
         sdk_client.archive_document, {"ref": archive_reference or ""},
         {"archive_reference": archive_reference}, action_name="opendms.doc.archive")
@@ -1159,3 +1230,207 @@ async def track_document(doc_id: int, user=Depends(get_current_user)):
     )
     result["trace_id"] = trace_id
     return result
+
+
+
+# ── Audits: dokumenta kriptogrāfiskā ķēde (DID/VC) ─────────────────────────
+AUDIT_EVENTS = [
+    "DocumentCreated", "DocumentReceived", "DokumentsRegistrets", "DocumentMetadataSubmitted",
+    "TerminsNoteikts", "TerminsPagarinats", "EskalacijaUzsakta", "TerminsKavets",
+    "uapf.review.requested", "uapf.review.decided", "DocumentAssigned", "DocumentDecided",
+    "Vizets", "Rezolucija", "ParakstitsDVS", "ForwardingRequested", "DocumentSent", "DocumentArchived",
+]
+
+
+def _vc_summary(vc):
+    if not vc:
+        return None
+    if isinstance(vc, str):
+        import json as _j
+        vc = _j.loads(vc)
+    proof = vc.get("proof") or {}
+    iss = vc.get("issuer")
+    subj = vc.get("credentialSubject") or {}
+    return {"id": vc.get("id"), "type": vc.get("type"), "issuer": iss.get("id") if isinstance(iss, dict) else iss,
+            "issuanceDate": vc.get("issuanceDate") or vc.get("validFrom"), "proofType": proof.get("type"),
+            "subject": subj.get("id"), "eventType": subj.get("eventType"), "notikums": subj.get("notikums")}
+
+
+@router.get("/{doc_id}/juridiska-analize")
+async def get_legal_analysis(doc_id: int, user=Depends(get_current_user)):
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        m = await conn.fetchval("SELECT metadata->'juridiska_analize' FROM documents WHERE id = $1", doc_id)
+    return {"analize": _decode_jsonb(m) if m else None}
+
+
+@router.post("/{doc_id}/juridiska-analize")
+async def run_legal_analysis(doc_id: int, user=Depends(get_current_user)):
+    from opendms.legal_analysis import start
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        ja = _decode_jsonb(await conn.fetchval("SELECT metadata->'juridiska_analize' FROM documents WHERE id = $1", doc_id)) or {}
+    from opendms.legal_analysis import stale
+    if ja.get("stavoklis") == "notiek" and not stale(ja):
+        raise HTTPException(409, "Analīze jau notiek")
+    start(doc_id, user.get("id"))
+    return {"ok": True}
+
+
+@router.get("/{doc_id}/atbildes-projekts")
+async def get_reply_draft(doc_id: int, user=Depends(get_current_user)):
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        r = await conn.fetchrow("SELECT metadata->'atbildes_projekts' a, metadata->'atbilde' b FROM documents WHERE id = $1", doc_id)
+    out = {"projekts": _decode_jsonb(r["a"]) if r and r["a"] else None, "atbilde": _decode_jsonb(r["b"]) if r and r["b"] else None}
+    if out["atbilde"] and out["atbilde"].get("documentId"):
+        async with pool.acquire() as conn:
+            o = await conn.fetchrow("SELECT id, registration_number, doc_uid, status FROM documents WHERE id = $1", int(out["atbilde"]["documentId"]))
+        out["izejosais"] = dict(o) if o else None
+    return out
+
+
+@router.post("/{doc_id}/atbildes-projekts/apstiprinat")
+async def approve_reply_draft(doc_id: int, user=Depends(get_current_user)):
+    from opendms.reply_letters import approve
+    try:
+        return await approve(doc_id, user)
+    except (ValueError, LookupError) as e:
+        raise HTTPException(409, str(e))
+    except RuntimeError as e:
+        raise HTTPException(503, str(e))
+
+
+class _ReplyReq(BaseModel):
+    scenarijs: Optional[str] = None
+
+
+@router.post("/{doc_id}/atbildes-projekts")
+async def run_reply_draft(doc_id: int, req: _ReplyReq, user=Depends(get_current_user)):
+    from opendms.reply_letters import SCENARIOS, start
+    if req.scenarijs and req.scenarijs not in SCENARIOS:
+        raise HTTPException(400, "Nezināms scenārijs")
+    start(doc_id, req.scenarijs, user.get("id"))
+    return {"ok": True}
+
+
+@router.get("/{doc_id}/atbildes-projekts/{index}.docx")
+async def reply_draft_docx(doc_id: int, index: int, user=Depends(get_current_user)):
+    from fastapi.responses import Response
+    from opendms.reply_letters import render_docx
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT registration_number, metadata->'atbildes_projekts' a FROM documents WHERE id = $1", doc_id)
+    ap = _decode_jsonb(row["a"]) if row and row["a"] else None
+    if not ap or ap.get("stavoklis") != "gatavs" or index >= len(ap.get("vestules") or []):
+        raise HTTPException(404, "Atbildes projekts nav sagatavots")
+    data = render_docx(ap, index)
+    name = f"Atbildes projekts {str(row['registration_number']).replace('/', '-')} {ap['scenarijs']}-{index + 1}.docx"
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{__import__('urllib.parse').parse.quote(name)}"})
+
+
+@router.get("/{doc_id}/audits")
+async def document_audit(doc_id: int, user=Depends(get_current_user)):
+    """Organisation DID, the document's identifiers, every significant DVS step with its
+    signature state, and the central register's own (verified) timeline."""
+    from opendms import sdk_client as sdk
+    from opendms.process_signing import MAP as SIGNED_STEPS
+    await _require_owned(doc_id)
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        doc = await conn.fetchrow("SELECT id, doc_uid, doc_did, title FROM documents WHERE id = $1", doc_id)
+        rows = await conn.fetch(
+            """SELECT id, event_type, created_at, vc_submitted, vc_json, std_id FROM document_events
+                WHERE document_id = $1 AND event_type = ANY($2::text[]) ORDER BY created_at, id""",
+            doc_id, AUDIT_EVENTS)
+    status = await sdk.setup_status() or {}
+    org_did = status.get("org_did")
+    org = await sdk.resolve_org_from_registry(org_did) if org_did else None
+    did_doc = await sdk._request("GET", "/.well-known/did.json")
+    has_reg = (doc["doc_did"] or "").startswith("did:web:")
+    track = await sdk.track_document(doc["doc_did"]) if has_reg else None
+    creds = ((await sdk._request("GET", f"/api/documents/{doc['doc_did']}/credentials")) or {}).get("items", []) if has_reg else []
+    creds = [c for c in creds if isinstance(c, dict) and c.get("vc")]
+    keys = [{"id": v.get("id"), "type": v.get("type"), "crv": (v.get("publicKeyJwk") or {}).get("crv")}
+            for v in (did_doc or {}).get("verificationMethod", [])]
+    reg_vc = (org or {}).get("registration_vc") or {}
+    reg_iss = reg_vc.get("issuer")
+    host = org_did.split("did:web:", 1)[1] if org_did and org_did.startswith("did:web:") else None
+    return {
+        "organizacija": {
+            "did": org_did, "nosaukums": (org or {}).get("name"), "statussRegistra": (org or {}).get("status"),
+            "parakstisana": status.get("signing_mode"), "registrs": status.get("registry_url"),
+            "registraSavienojums": bool(status.get("registry_authenticated")),
+            "atslegas": keys, "didDokuments": f"https://{host}/.well-known/did.json" if host else None,
+            "registracijasApliecinajums": {
+                "izdots": (org or {}).get("registration_vc_issued_at"),
+                "izdevejs": reg_iss.get("id") if isinstance(reg_iss, dict) else reg_iss,
+                "tips": reg_vc.get("type"),
+            } if org and org.get("has_registration_vc") else None,
+        },
+        "dokuments": {"id": doc["doc_uid"], "registraDid": doc["doc_did"],
+                      "dvsDid": f"{org_did}:doc:{doc['doc_uid'].split('LV-DOK:', 1)[1]}" if org_did and (doc["doc_uid"] or "").startswith("LV-DOK:") else None,
+                      "virsraksts": doc["title"]},
+        "didDokuments": did_doc and {k: v for k, v in did_doc.items() if k != "_meta"},
+        "notikumi": _match_credentials(rows, creds, SIGNED_STEPS),
+        "registrs": {"statuss": (track or {}).get("current_status"),
+                     "turetajs": ((track or {}).get("current_holder") or {}).get("name"),
+                     "notikumi": [{"id": c["id"], "tips": c.get("event_type"), "laiks": c.get("created_at"),
+                                   "parbaudits": c.get("signature_verified"), "izdevejs": c.get("issuer_did"),
+                                   "vc": c["vc"]} for c in sorted(creds, key=lambda c: str(c.get("created_at")))]},
+    }
+
+
+def _vc_obj(v):
+    if isinstance(v, str):
+        import json as _j
+        v = _j.loads(v)
+    return v
+
+
+def _match_credentials(rows, creds, steps):
+    """Each DVS step gets its full signed VC: the DVS's own copy, else the register's.
+    Register VCs are matched by the DVS event id inside the VC (notikums.dvsNotikums),
+    else by event type and the nearest time (older steps, signed before the id was carried)."""
+    from datetime import datetime
+    def ts(v):
+        try: return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+        except Exception: return 0
+    used, out = set(), []
+    for r in rows:
+        reg_type = steps.get(r["event_type"], r["event_type"])
+        vc, src = _vc_obj(r["vc_json"]), "dvs" if r["vc_json"] is not None else None
+        rid = r["std_id"] or f"DVS-{r['id']}"
+        if vc is None and r["vc_submitted"]:
+            cand = [c for c in creds if c["id"] not in used and c.get("event_type") == reg_type]
+            exact = [c for c in cand if ((c["vc"].get("credentialSubject") or {}).get("notikums") or {}).get("dvsNotikums") == rid]
+            pick = exact[0] if exact else (min(cand, key=lambda c: abs(ts(c.get("created_at")) - r["created_at"].timestamp()))
+                                           if cand else None)
+            if pick and (exact or abs(ts(pick.get("created_at")) - r["created_at"].timestamp()) < 6 * 3600):
+                vc, src = pick["vc"], "registrs"
+        if vc is not None:
+            for c in creds:      # one register record per signed VC
+                if c.get("vc", {}).get("id") == vc.get("id"):
+                    used.add(c["id"])
+        out.append({"id": r["id"], "tips": r["event_type"], "laiks": r["created_at"], "notikumaId": r["std_id"],
+                    "registraTips": reg_type, "parakstits": bool(r["vc_submitted"]), "vcKopija": r["vc_json"] is not None,
+                    "vcAvots": src, "vc": vc})
+    return out
+
+
+@router.post("/{doc_id}/audits/{event_id}/verify")
+async def verify_document_event(doc_id: int, event_id: int, user=Depends(get_current_user)):
+    """Re-verify the institution's signature on one step (SDK resolves did:web and checks the proof)."""
+    from opendms import sdk_client as sdk
+    await _require_owned(doc_id)
+    pool = await get_pool()
+    vc = await pool.fetchval("SELECT vc_json FROM document_events WHERE id = $1 AND document_id = $2", event_id, doc_id)
+    if vc is None:
+        raise HTTPException(404, "Šim solim DVS nav parakstītā VC kopijas")
+    if isinstance(vc, str):
+        import json as _j
+        vc = _j.loads(vc)
+    res = await sdk.verify_vc(vc) or {}
+    res.pop("_meta", None)
+    return {"verified": bool(res.get("verified", res.get("valid"))), "rezultats": res}

@@ -1,0 +1,10 @@
+# Optional: attach the SDK sidecar to a VeriDocs Register running on the same Docker host.
+#   docker compose -f docker-compose.yml -f docker-compose.register.yml up -d
+services:
+  sdk:
+    networks:
+    - default
+    - veridocs-register_default
+networks:
+  veridocs-register_default:
+    external: true
